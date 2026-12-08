@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { Button, Checkbox, Chip, Spinner } from "@heroui/react";
 import { CalendarClock, MessageCircle, Phone } from "lucide-react";
-import { followUpState, formatDateTime, formatPhone, leadColumnValue, LeadColumn, sourceLabel, statusMeta, temperatureMeta, timeAgo, whatsappLink } from "./crmShared";
+import { expandLeadColumns, followUpState, formatDateTime, formatPhone, leadColumnValue, LeadColumn, sourceLabel, statusMeta, temperatureMeta, timeAgo, whatsappLink } from "./crmShared";
 
 /** Travel leads: destination and trip value instead of country / course. */
 const travelLine = (lead: any) => {
@@ -36,7 +36,7 @@ const LeadCards = ({ leads, loading, selectable, selected, onToggle, branchLabel
                     <div key={lead.uuid} className={`rounded-xl border bg-content1 p-3 flex items-start gap-2 ${selected.has(lead.uuid) ? "border-primary bg-primary-50" : "border-default-200"}`}>
                         {canSelect && <Checkbox aria-label="Select lead" size="sm" className="mt-0.5" isSelected={selected.has(lead.uuid)} onValueChange={() => onToggle(lead.uuid)} />}
                         <button type="button" className="min-w-0 flex-1 text-left flex flex-col gap-1" onClick={() => navigate(`/crm/leads/${lead.uuid}`)}>
-                            {columns.map((col) => (
+                            {expandLeadColumns(columns, [lead]).map((col) => (
                                 <div key={col.key} className="text-xs">
                                     <span className="text-default-500">{col.label}: </span>
                                     <span className="text-foreground break-words">{leadColumnValue(lead, col.key) || "-"}</span>

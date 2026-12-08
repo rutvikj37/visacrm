@@ -23,7 +23,7 @@ import ConvertLeadModal from "./ConvertLeadModal";
 import LeadBoard from "./LeadBoard";
 import {
     LEAD_SOURCES, LEAD_STATUSES, SELECTABLE_STATUSES, STATUS_MENU_STATUSES, followUpState, formatDateTime, formatPhone,
-    sourceLabel, statusMeta, temperatureMeta, timeAgo, whatsappLink, leadColumnValue, useLeadColumns, LeadColumn,
+    sourceLabel, statusMeta, temperatureMeta, timeAgo, whatsappLink, leadColumnValue, useLeadColumns, LeadColumn, expandLeadColumns,
 } from "./crmShared";
 import {
     SavedView, allViews, applyFiltersToParams, filtersFromParams, loadCustomViews,
@@ -55,7 +55,7 @@ const LeadInbox = () => {
     const teamRole = useSelector((state: any) => state.login.team_role);
     const isManager = isOwner || teamRole === "branch_manager";
     // agency-specific inbox layout (ui_prefs.lead_columns); null = standard columns
-    const customCols = useLeadColumns();
+    const leadColumnsSetting = useLeadColumns();
 
     const status = params.get("status") || "all";
     const source = params.get("source") || "";
@@ -80,6 +80,7 @@ const LeadInbox = () => {
 
     const [search, setSearch] = useState(params.get("search") || "");
     const [leads, setLeads] = useState<any[]>([]);
+    const customCols = useMemo(() => (leadColumnsSetting ? expandLeadColumns(leadColumnsSetting, leads) : null), [leadColumnsSetting, leads]);
     const [pagination, setPagination] = useState<any>({ totalPages: 0, totalItems: 0 });
     const [summary, setSummary] = useState<any>(null);
     const [team, setTeam] = useState<any[]>([]);
@@ -478,7 +479,7 @@ const LeadInbox = () => {
                         return next;
                     })}
                     branchLabel={(id) => (branches.length && id ? branchName(branches, id) : null)}
-                    columns={customCols}
+                    columns={leadColumnsSetting}
                 />}
             </div>
 

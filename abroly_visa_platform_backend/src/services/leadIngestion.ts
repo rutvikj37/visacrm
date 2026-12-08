@@ -49,6 +49,8 @@ export interface IngestOptions {
     allowNoContact?: boolean;
     /** Manual create confirmed "create anyway" — skip phone/email merge into an existing lead */
     allowDuplicate?: boolean;
+    /** bulk imports: no new-lead alert and no welcome message (like source "csv") */
+    quiet?: boolean;
 }
 
 export type DuplicateMatch = "phone" | "email" | "both";
@@ -230,7 +232,7 @@ const pickAutoAssignee = async (agencyUuid: string): Promise<number | null> => {
 };
 
 export const ingestLead = async ({
-    agencyUuid, source, input, integrationId = null, createdBy = null, allowNoContact = false, allowDuplicate = false,
+    agencyUuid, source, input, integrationId = null, createdBy = null, allowNoContact = false, allowDuplicate = false, quiet = false,
 }: IngestOptions): Promise<IngestResult> => {
     if (!agencyUuid) throw new LeadValidationError("Agency is required");
 
@@ -368,7 +370,7 @@ export const ingestLead = async ({
     await refreshScore(lead.dataValues.id);
 
     // tell the assignee (or the owner) - CSV imports send one summary instead
-    if (source !== "csv") {
+    if (source !== "csv" && !quiet) {
         const where = [data.interested_country, data.interested_course].filter(Boolean).join(" · ");
         notifyLater({
             agencyUuid,
@@ -382,7 +384,7 @@ export const ingestLead = async ({
     }
 
     // welcome message to the lead, if the agency set one up (not for bulk imports)
-    if (source !== "csv") {
+    if (source !== "csv" && !quiet) {
         runTrigger(agencyUuid, "lead_created", { name: data.name, phoneDigits: phone?.normalized || null, email, leadId: lead.dataValues.id }, { country: data.interested_country || "" });
     }
 

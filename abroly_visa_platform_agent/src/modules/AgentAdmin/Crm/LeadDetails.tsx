@@ -451,7 +451,7 @@ const LeadDetails = ({ leadUuid, embedded = false, onClose, onChanged, onPrev, o
                                     <Divider className="my-1" />
                                     <div className="text-xs text-default-500 mb-1">More info from the source</div>
                                     <div className="grid grid-cols-2 gap-2">
-                                        {Object.entries(extra).filter(([, v]) => v !== null && v !== "").map(([k, v]) => (
+                                        {Object.entries(extra).filter(([k, v]) => !k.startsWith("_") && v !== null && v !== "").map(([k, v]) => (
                                             <Field key={k} label={k.replace(/_/g, " ")} value={typeof v === "object" ? JSON.stringify(v) : String(v)} />
                                         ))}
                                     </div>

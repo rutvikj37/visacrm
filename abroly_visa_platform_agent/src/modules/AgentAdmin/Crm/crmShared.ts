@@ -318,7 +318,7 @@ export const useLeadColumns = () => {
 /** Text for one custom column: a lead field, or "extra.<key>" from lead.extra. */
 export const leadColumnValue = (lead: any, key: string): string => {
     if (key.startsWith("extra.")) {
-        const v = asObject(lead?.extra)?.[key.slice(6)];
+        const v = extraValue(lead, key.slice(6));
         return v === null || v === undefined ? "" : String(v);
     }
     if (key === "createdAt" || key === "updatedAt" || key === "last_activity_at" || key === "next_follow_up_at") {
@@ -330,4 +330,40 @@ export const leadColumnValue = (lead: any, key: string): string => {
     if (key === "assigned_to" || key === "assignee") return lead?.assignee?.username || "";
     const v = lead?.[key];
     return v === null || v === undefined ? "" : String(v);
+};
+
+const fieldKey = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** lead.extra[name], matching the name loosely (case, spaces and punctuation ignored). */
+export const extraValue = (lead: any, name: string) => {
+    const extra = asObject(lead?.extra);
+    if (!extra) return undefined;
+    if (name in extra) return extra[name];
+    const want = fieldKey(name);
+    const hit = Object.keys(extra).find((k) => fieldKey(k) === want);
+    return hit ? extra[hit] : undefined;
+};
+
+/** A lead's own form questions (extra), in sheet order when known; "_" keys are internal. */
+export const leadQuestions = (lead: any, skip: string[] = []): string[] => {
+    const extra = asObject(lead?.extra);
+    if (!extra) return [];
+    const skipKeys = new Set(skip.map(fieldKey));
+    const ordered: string[] = Array.isArray(extra._order) ? extra._order.map(String) : [];
+    const keys = [...ordered, ...Object.keys(extra).filter((k) => !ordered.includes(k))];
+    return keys.filter((k, i) => !k.startsWith("_") && !skipKeys.has(fieldKey(k)) && keys.indexOf(k) === i);
+};
+
+/**
+ * Expand "extra.*" (= each lead's form questions) into real columns for a set of leads,
+ * in order of first appearance; questions already listed as their own column are left out.
+ */
+export const expandLeadColumns = (cols: LeadColumn[], leads: any[]): LeadColumn[] => {
+    if (!cols.some((c) => c.key === "extra.*")) return cols;
+    const explicit = cols.filter((c) => c.key.startsWith("extra.") && c.key !== "extra.*").map((c) => c.key.slice(6));
+    const seen = new Map<string, string>();
+    for (const lead of leads) {
+        for (const q of leadQuestions(lead, explicit)) if (!seen.has(fieldKey(q))) seen.set(fieldKey(q), q);
+    }
+    return cols.flatMap((c) => c.key === "extra.*" ? [...seen.values()].map((q) => ({ key: `extra.${q}`, label: q })) : [c]);
 };

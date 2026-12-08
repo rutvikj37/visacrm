@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import { Readable } from "stream";
+import sequelize from "../config/dbconfig";
 import { ingestLead, LeadInput, LeadValidationError } from "./leadIngestion";
 
 /**
@@ -84,6 +85,69 @@ const readRows = async (buffer: Buffer, fileName: string): Promise<string[][]> =
     return rows;
 };
 
+
+/* ---------- Facebook / Instagram Lead Ads exports (Meta Leads Center / Ads Manager download) ---------- */
+
+// Meta's own columns: kept out of the lead (id, date and campaign are used, the rest is ad plumbing)
+const FB_META_COLUMNS = new Set(["id", "createdtime", "adid", "adname", "adsetid", "adsetname", "campaignid", "campaignname", "formid", "formname", "isorganic", "platform"]);
+const FB_CONTACT: Record<string, keyof LeadInput> = {
+    fullname: "name", name: "name", phonenumber: "phone", phone: "phone", mobilenumber: "phone",
+    email: "email", city: "city",
+};
+
+/** A Lead Ads export has created_time plus some of Meta's ad columns. */
+export const isFacebookExport = (headers: string[]) => {
+    const keys = new Set(headers.map(normaliseHeader));
+    return keys.has("createdtime") && ["platform", "adid", "formid", "campaignid", "campaignname"].some((k) => keys.has(k));
+};
+
+/** "what_is_your_mdrt_2027_status_?" -> "What is your mdrt 2027 status?" */
+export const prettyQuestion = (header: string) => {
+    const text = header.replace(/_/g, " ").replace(/\s+/g, " ").replace(/\s+([?:.])/g, "$1").trim();
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : header;
+};
+
+/** "lab_grown_diamond_business|diamond_factory" -> "lab grown diamond business, diamond factory" */
+export const prettyAnswer = (value: string) =>
+    value.split("|").map((part) => part.replace(/_/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).join(", ");
+
+/**
+ * Meta's created_time. From .xlsx it arrives as the sheet's wall-clock time (read as UTC); Meta exports
+ * in the ad account's time zone, India here, so it is read as IST. Text with its own offset is kept.
+ */
+export const parseFacebookTime = (value: string): Date | null => {
+    const v = (value || "").trim();
+    if (!v) return null;
+    const wallClock = v.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?Z?$/);
+    const date = wallClock ? new Date(`${wallClock[1]}T${wallClock[2].length === 5 ? `${wallClock[2]}:00` : wallClock[2]}+05:30`) : new Date(v);
+    return isNaN(date.getTime()) ? null : date;
+};
+
+/** One export row -> lead input. Form questions go to extra (in sheet order, kept in extra._order). */
+export const mapFacebookExportRow = (headers: string[], row: string[]) => {
+    const input: LeadInput = {};
+    const extra: Record<string, any> = {};
+    const order: string[] = [];
+    let createdAt: Date | null = null;
+    headers.forEach((header, index) => {
+        const value = (row[index] || "").trim();
+        const key = normaliseHeader(header || "");
+        if (!key) return;
+        if (key === "id") { if (value) input.source_ref = value; return; }
+        if (key === "createdtime") { createdAt = parseFacebookTime(value); return; }
+        if (key === "campaignname") { if (value) input.campaign = value; return; }
+        if (FB_META_COLUMNS.has(key)) return;
+        const contact = FB_CONTACT[key];
+        if (contact) { if (value) (input as any)[contact] = value; return; }
+        const label = key === "leadstatus" ? "Lead status" : prettyQuestion(header);
+        order.push(label);
+        if (value) extra[label] = prettyAnswer(value);
+    });
+    if (order.length) extra._order = order;
+    input.extra = Object.keys(extra).length ? extra : null;
+    return { input, createdAt: createdAt as Date | null };
+};
+
 export interface ImportSummary {
     total: number;
     created: number;
@@ -105,6 +169,7 @@ export const importLeadsFromFile = async (
         throw new LeadValidationError("The file is empty or has no data rows");
     }
     const headers = rows[0].map((h) => (h || "").trim());
+    if (isFacebookExport(headers)) return importFacebookExport(rows, headers, agencyUuid, createdBy, defaults);
     const headerMap = buildHeaderMap(headers);
     const mappedFields = Object.values(headerMap);
     if (!mappedFields.includes("phone") && !mappedFields.includes("email")) {
@@ -157,6 +222,47 @@ export const importLeadsFromFile = async (
         }
     }
 
+    return summary;
+};
+
+
+/**
+ * Lead Ads export: source "facebook" with Meta's lead id as source_ref, so a lead already synced from
+ * Facebook or imported before is skipped (re-importing the same file adds nothing). Same phone / email as
+ * an open lead = merged as a re-enquiry. The lead keeps Meta's created_time as its date. Quiet: no alerts.
+ */
+const importFacebookExport = async (
+    rows: string[][], headers: string[], agencyUuid: string, createdBy: number | null,
+    defaults: { assigned_to?: number | null; tags?: string[] | null },
+): Promise<ImportSummary> => {
+    const dataRows = rows.slice(1, MAX_IMPORT_ROWS + 1);
+    const summary: ImportSummary = { total: 0, created: 0, duplicates: 0, failed: 0, errors: [], unmapped_columns: [] };
+    for (let r = 0; r < dataRows.length; r++) {
+        const row = dataRows[r];
+        if (row.every((cell) => !cell || !String(cell).trim())) continue;
+        summary.total++;
+        const { input, createdAt } = mapFacebookExportRow(headers, row);
+        if (defaults.tags?.length) input.tags = [...(input.tags || []), ...defaults.tags];
+        if (defaults.assigned_to) input.assigned_to = defaults.assigned_to;
+        try {
+            const result = await ingestLead({ agencyUuid, source: "facebook", input, createdBy, quiet: true });
+            if (!result.created) { summary.duplicates++; continue; }
+            summary.created++;
+            const id = result.lead?.dataValues?.id;
+            if (id && createdAt) {
+                await sequelize.query("UPDATE crm_leads SET createdAt = :when, last_activity_at = :when WHERE id = :id", { replacements: { when: createdAt, id } });
+            }
+            if (id) {
+                await sequelize.query("UPDATE crm_lead_activities SET message = 'Lead received via Facebook (import)' WHERE lead_id = :id AND message = 'Lead received via facebook'", { replacements: { id } });
+            }
+        } catch (error: any) {
+            summary.failed++;
+            if (summary.errors.length < 50) {
+                summary.errors.push({ row: r + 2, message: error instanceof LeadValidationError ? error.message : "Could not import this row" });
+            }
+            if (!(error instanceof LeadValidationError)) console.error("Facebook export row import failed", error);
+        }
+    }
     return summary;
 };
 

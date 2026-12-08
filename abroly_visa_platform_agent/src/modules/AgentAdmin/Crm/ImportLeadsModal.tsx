@@ -90,6 +90,10 @@ const ImportLeadsModal = ({ isOpen, onOpenChange, team = [], canAssign = false, 
                                 <b>Email</b>, <b>Country</b>, <b>Course</b> automatically. Exports from Facebook, Google Sheets and other
                                 CRMs usually work as they are. People already in your leads are merged, not duplicated.
                             </p>
+                            <p className="text-sm text-default-500">
+                                <b>Facebook / Instagram lead files</b> (downloaded from Meta Leads Center or Ads Manager) keep the lead date,
+                                campaign name and every form answer. Leads already imported or synced are skipped, so the same file can be uploaded again safely.
+                            </p>
                             <Button size="sm" variant="flat" startContent={<Download size={16} />} onPress={downloadTemplate} className="self-start">
                                 Download sample file
                             </Button>
