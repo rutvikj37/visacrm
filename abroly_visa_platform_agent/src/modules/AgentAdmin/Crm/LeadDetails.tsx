@@ -330,16 +330,16 @@ const LeadDetails = ({ leadUuid, embedded = false, onClose, onChanged, onPrev, o
                     ) : (
                         <Button isIconOnly variant="light" onPress={() => navigate(-1)} aria-label="Back"><ArrowLeft size={20} /></Button>
                     )}
-                    <div className="flex-1 min-w-0">
+                    <div className="flex-1 min-w-[220px]">
                         <h1 className={`${embedded ? "text-xl" : "text-2xl"} font-semibold break-words`}>{lead.name || "Unnamed lead"}</h1>
                         <div className="flex flex-wrap items-center gap-2 mt-1">
                             <Chip color={meta.color} variant="flat" size="sm">{meta.label}</Chip>
                             <Chip variant="flat" size="sm">via {sourceLabel(lead.source)}</Chip>
                             {lead.enquiry_count > 1 && <Chip variant="flat" color="warning" size="sm">Enquired {lead.enquiry_count} times</Chip>}
-                            <span className="text-xs text-default-500">Added {formatDateTime(lead.createdAt)}</span>
+                            <span className="text-xs text-default-500 whitespace-nowrap">Added {formatDateTime(lead.createdAt)}</span>
                         </div>
                     </div>
-                    <div className={`flex flex-wrap gap-2 ${embedded ? "w-full sm:w-auto" : ""}`}>
+                    <div className={`flex flex-wrap gap-2 ${embedded ? "w-full" : ""}`}>
                         {phone && <Button size="sm" as="a" href={`tel:${phone.replace(/\s/g, "")}`} onPress={() => setTimeout(() => setCallPrompt(true), 600)} variant="flat" startContent={<Phone size={16} />}>Call</Button>}
                         {wa && <Button size="sm" as="a" href={wa} target="_blank" rel="noreferrer" variant="flat" color="success" startContent={<MessageCircle size={16} />}>WhatsApp</Button>}
                         {lead.email && <Button size="sm" as="a" href={`mailto:${lead.email}`} variant="flat" startContent={<Mail size={16} />}>Email</Button>}

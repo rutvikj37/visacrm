@@ -494,9 +494,10 @@ const LeadInbox = () => {
                         onSelectionChange={setSelected}
                         disabledKeys={leads.filter((l) => l.status === "converted").map((l) => l.uuid)}
                         onRowAction={(key) => setPanelUuid(String(key))}
+                        style={{ minWidth: `${customCols.length * 150}px` }}
                     >
                         <TableHeader columns={customCols}>
-                            {(col: LeadColumn) => <TableColumn key={col.key} className="whitespace-normal min-w-[110px]">{col.label}</TableColumn>}
+                            {(col: LeadColumn) => <TableColumn key={col.key} className="whitespace-normal align-bottom min-w-[130px] max-w-[220px] leading-snug">{col.label}</TableColumn>}
                         </TableHeader>
                         <TableBody
                             isLoading={loading && !leads.length}
@@ -506,7 +507,14 @@ const LeadInbox = () => {
                         >
                             {(lead: any) => (
                                 <TableRow key={lead.uuid} className="cursor-pointer">
-                                    {(columnKey) => <TableCell className="text-sm">{leadColumnValue(lead, String(columnKey)) || <span className="text-default-400">-</span>}</TableCell>}
+                                    {(columnKey) => {
+                                        const text = leadColumnValue(lead, String(columnKey));
+                                        return (
+                                            <TableCell className="text-sm align-top max-w-[220px]">
+                                                {text ? <span title={text} className="line-clamp-2 break-words">{text}</span> : <span className="text-default-400">-</span>}
+                                            </TableCell>
+                                        );
+                                    }}
                                 </TableRow>
                             )}
                         </TableBody>

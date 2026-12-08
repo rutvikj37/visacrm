@@ -39,7 +39,7 @@ const LeadCards = ({ leads, loading, selectable, selected, onToggle, branchLabel
                             {columns.map((col) => (
                                 <div key={col.key} className="text-xs">
                                     <span className="text-default-500">{col.label}: </span>
-                                    <span className="text-foreground">{leadColumnValue(lead, col.key) || "-"}</span>
+                                    <span className="text-foreground break-words">{leadColumnValue(lead, col.key) || "-"}</span>
                                 </div>
                             ))}
                         </button>
