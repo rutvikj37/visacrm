@@ -1,4 +1,5 @@
 // Shared constants and helpers for the Lead CRM screens
+import { useEffect, useState } from "react";
 
 export type LeadStatus =
     | "new" | "contacted" | "follow_up" | "interested" | "counselling" | "converted" | "lost" | "junk";
@@ -287,4 +288,46 @@ export const summarizeDocChecklist = (doneKeys?: any) => {
         missing: missing.map((i) => ({ key: i.key, label: i.label })),
         complete: missing.length === 0,
     };
+};
+
+/* ---- per-agency Lead Inbox columns (agent.ui_prefs.lead_columns) ---- */
+export type LeadColumn = { key: string; label: string };
+const LEAD_COLUMNS_KEY = "lead_columns";
+let leadColumns: LeadColumn[] | null = (() => {
+    try { const v = JSON.parse(localStorage.getItem(LEAD_COLUMNS_KEY) || "null"); return Array.isArray(v) && v.length ? v : null; } catch { return null; }
+})();
+
+/** Saved from agent/kyc on load. null = standard inbox columns. */
+export const applyLeadColumns = (cols?: LeadColumn[] | null) => {
+    leadColumns = Array.isArray(cols) && cols.length ? cols : null;
+    try { localStorage.setItem(LEAD_COLUMNS_KEY, JSON.stringify(leadColumns)); } catch { /* private mode */ }
+    window.dispatchEvent(new Event(LEAD_COLUMNS_KEY));
+};
+export const getLeadColumns = () => leadColumns;
+export const useLeadColumns = () => {
+    const [cols, setCols] = useState<LeadColumn[] | null>(leadColumns);
+    useEffect(() => {
+        const sync = () => setCols(leadColumns);
+        window.addEventListener(LEAD_COLUMNS_KEY, sync);
+        sync();
+        return () => window.removeEventListener(LEAD_COLUMNS_KEY, sync);
+    }, []);
+    return cols;
+};
+
+/** Text for one custom column: a lead field, or "extra.<key>" from lead.extra. */
+export const leadColumnValue = (lead: any, key: string): string => {
+    if (key.startsWith("extra.")) {
+        const v = asObject(lead?.extra)?.[key.slice(6)];
+        return v === null || v === undefined ? "" : String(v);
+    }
+    if (key === "createdAt" || key === "updatedAt" || key === "last_activity_at" || key === "next_follow_up_at") {
+        return lead?.[key] ? formatDateTime(lead[key]) : "";
+    }
+    if (key === "phone" || key === "phone_number") return formatPhone(lead);
+    if (key === "status") return statusMeta(lead?.status).label;
+    if (key === "source") return sourceLabel(lead?.source);
+    if (key === "assigned_to" || key === "assignee") return lead?.assignee?.username || "";
+    const v = lead?.[key];
+    return v === null || v === undefined ? "" : String(v);
 };

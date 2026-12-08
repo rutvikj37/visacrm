@@ -23,7 +23,7 @@ import ConvertLeadModal from "./ConvertLeadModal";
 import LeadBoard from "./LeadBoard";
 import {
     LEAD_SOURCES, LEAD_STATUSES, SELECTABLE_STATUSES, STATUS_MENU_STATUSES, followUpState, formatDateTime, formatPhone,
-    sourceLabel, statusMeta, temperatureMeta, timeAgo, whatsappLink,
+    sourceLabel, statusMeta, temperatureMeta, timeAgo, whatsappLink, leadColumnValue, useLeadColumns, LeadColumn,
 } from "./crmShared";
 import {
     SavedView, allViews, applyFiltersToParams, filtersFromParams, loadCustomViews,
@@ -54,6 +54,8 @@ const LeadInbox = () => {
     const isOwner = role === "agent";
     const teamRole = useSelector((state: any) => state.login.team_role);
     const isManager = isOwner || teamRole === "branch_manager";
+    // agency-specific inbox layout (ui_prefs.lead_columns); null = standard columns
+    const customCols = useLeadColumns();
 
     const status = params.get("status") || "all";
     const source = params.get("source") || "";
@@ -476,12 +478,40 @@ const LeadInbox = () => {
                         return next;
                     })}
                     branchLabel={(id) => (branches.length && id ? branchName(branches, id) : null)}
+                    columns={customCols}
                 />}
             </div>
 
             {/* table */}
             <Card shadow="sm" className="max-md:hidden">
                 <CardBody className="p-0 overflow-x-auto">
+                    {customCols ? (
+                    <Table
+                        aria-label="Leads"
+                        removeWrapper
+                        selectionMode={isManager ? "multiple" : "none"}
+                        selectedKeys={selected}
+                        onSelectionChange={setSelected}
+                        disabledKeys={leads.filter((l) => l.status === "converted").map((l) => l.uuid)}
+                        onRowAction={(key) => setPanelUuid(String(key))}
+                    >
+                        <TableHeader columns={customCols}>
+                            {(col: LeadColumn) => <TableColumn key={col.key} className="whitespace-normal min-w-[110px]">{col.label}</TableColumn>}
+                        </TableHeader>
+                        <TableBody
+                            isLoading={loading && !leads.length}
+                            loadingContent={<div className="w-full px-3 bg-content1"><ListSkeleton rows={6} /></div>}
+                            emptyContent={loading ? " " : <InboxEmpty />}
+                            items={leads}
+                        >
+                            {(lead: any) => (
+                                <TableRow key={lead.uuid} className="cursor-pointer">
+                                    {(columnKey) => <TableCell className="text-sm">{leadColumnValue(lead, String(columnKey)) || <span className="text-default-400">-</span>}</TableCell>}
+                                </TableRow>
+                            )}
+                        </TableBody>
+                    </Table>
+                    ) : (
                     <Table
                         aria-label="Leads"
                         removeWrapper
@@ -617,6 +647,7 @@ const LeadInbox = () => {
                             }}
                         </TableBody>
                     </Table>
+                    )}
                 </CardBody>
             </Card>
 

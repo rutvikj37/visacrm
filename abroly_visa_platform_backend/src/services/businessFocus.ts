@@ -40,3 +40,18 @@ export const whatsappUploadsStepNameOf = (uiPrefs: any, fallback = "WhatsApp upl
 /** Is this visa type a tourist / visitor / business visa (rather than a study visa)? */
 export const isTravelVisaType = (visaType?: string | null) =>
     /tour|visit|business|travel|b1|b2|schengen|transit|family|conference/i.test(String(visaType || "")) && !/stud|f-?1\b/i.test(String(visaType || ""));
+
+/**
+ * Per-agency Lead Inbox layout: ui_prefs.lead_columns = [{ key, label }, ...].
+ * key is a lead field (createdAt, name, phone, city, email, campaign, source, status ...) or "extra.<key>"
+ * for a field kept in lead.extra (e.g. a Facebook form question). null = the standard columns.
+ */
+export const leadColumnsOf = (uiPrefs: any): { key: string; label: string }[] | null => {
+    const raw = readUiPrefs(uiPrefs).lead_columns;
+    if (!Array.isArray(raw)) return null;
+    const cols = raw
+        .filter((c: any) => c && typeof c.key === "string" && c.key.trim())
+        .slice(0, 20)
+        .map((c: any) => ({ key: String(c.key).trim().slice(0, 120), label: String(c.label || c.key).trim().slice(0, 120) }));
+    return cols.length ? cols : null;
+};

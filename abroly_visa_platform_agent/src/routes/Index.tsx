@@ -1,4 +1,5 @@
 import { applyCaseFlow } from '@/modules/AgentAdmin/Cases/caseShared';
+import { applyLeadColumns } from '@/modules/AgentAdmin/Crm/crmShared';
 import React, { useEffect } from 'react'
 import { applyBrand } from '@/lib/theme';
 import { useDispatch, useSelector } from 'react-redux';
@@ -48,6 +49,7 @@ const Index = () => {
             // Brand CSS vars first (no React remount). Then batch Redux updates.
             applyBrand(data?.brand_color)
             applyCaseFlow(data?.business_focus, { hide_travel_documents: data?.hide_travel_documents, hide_commissions: data?.hide_commissions, hide_universities: data?.hide_universities })
+            applyLeadColumns(data?.lead_columns)
             dispatch(setRole(data?.role))
             dispatch(setSubscription(data?.subscription))
             dispatch(setModules({ crm_type: data?.crm_type, modules: data?.modules, labels: data?.labels }))
