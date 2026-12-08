@@ -112,11 +112,58 @@ export const readOAuthState = (state: string) => {
     }
 };
 
-/**
- * Finish "Connect Facebook": swap the code for a long-lived token, then subscribe every Page the
- * person granted to the leadgen webhook. Page tokens made from a long-lived user token do not expire.
- */
-export const connectFacebookPages = async (agencyUuid: string, code: string) => {
+const pendingSecret = () => `${process.env.ACCESS_TOKEN_SECRET || ""}:meta-pending`;
+const PENDING_FIELDS = "id,name,access_token,instagram_business_account{id,username}";
+
+const signPendingToken = (agencyUuid: string, userAccessToken: string) =>
+    Jwt.sign({ a: agencyUuid, t: userAccessToken }, pendingSecret(), { expiresIn: "20m" });
+
+const readPendingToken = (pending: string, agencyUuid: string) => {
+    try {
+        const data: any = Jwt.verify(String(pending || ""), pendingSecret());
+        if (String(data.a) !== agencyUuid || !data.t) return null;
+        return { userAccessToken: String(data.t) };
+    } catch {
+        return null;
+    }
+};
+
+const annotateFacebookPages = async (agencyUuid: string, pages: any[]) => {
+    const out: { id: string; name: string; already_connected: boolean; blocked: boolean; reason: string | null }[] = [];
+    for (const page of pages) {
+        if (!page?.id || !page?.access_token) continue;
+        const id = String(page.id);
+        const name = page.name || `Page ${id}`;
+        const mine: any = await LeadIntegration.findOne({
+            where: { agency_uuid: agencyUuid, type: "facebook", external_id: id },
+            attributes: ["id", "status"],
+        });
+        const other: any = await LeadIntegration.findOne({
+            where: { type: "facebook", external_id: id, status: "active", agency_uuid: { [Op.ne]: agencyUuid } },
+            attributes: ["id"],
+        });
+        out.push({
+            id,
+            name,
+            already_connected: Boolean(mine),
+            blocked: Boolean(other),
+            reason: other ? "already connected to another agency" : null,
+        });
+    }
+    return out;
+};
+
+const loadGrantedFacebookPages = async (userAccessToken: string) => {
+    const pagesResponse = await graphGet("me/accounts", {
+        fields: PENDING_FIELDS,
+        limit: 100,
+        access_token: userAccessToken,
+    });
+    return (pagesResponse?.data || []) as any[];
+};
+
+/** OAuth step 1: exchange code → pending token + Page list (agency picks which Pages to connect). */
+export const beginFacebookConnect = async (agencyUuid: string, code: string) => {
     const e = env();
     const short = await graphGet("oauth/access_token", {
         client_id: e.appId, client_secret: e.appSecret, redirect_uri: oauthRedirectUri(), code,
@@ -124,55 +171,118 @@ export const connectFacebookPages = async (agencyUuid: string, code: string) => 
     const long = await graphGet("oauth/access_token", {
         grant_type: "fb_exchange_token", client_id: e.appId, client_secret: e.appSecret, fb_exchange_token: short.access_token,
     });
-    const pagesResponse = await graphGet("me/accounts", { fields: "id,name,access_token,instagram_business_account{id,username}", limit: 100, access_token: long.access_token });
-    const pages: any[] = pagesResponse?.data || [];
+    const userAccessToken = String(long.access_token || "");
+    if (!userAccessToken) throw new MetaError("Facebook did not return an access token");
+    const rawPages = await loadGrantedFacebookPages(userAccessToken);
+    const pages = await annotateFacebookPages(agencyUuid, rawPages);
+    return {
+        pending: signPendingToken(agencyUuid, userAccessToken),
+        pages,
+        total: pages.length,
+    };
+};
 
+/** Re-list Pages from a pending OAuth session (picker refresh). */
+export const listPendingFacebookPages = async (agencyUuid: string, pending: string) => {
+    const session = readPendingToken(pending, agencyUuid);
+    if (!session) throw new MetaError("Facebook session expired. Click Connect Facebook Pages again.");
+    const rawPages = await loadGrantedFacebookPages(session.userAccessToken);
+    return annotateFacebookPages(agencyUuid, rawPages);
+};
+
+/** Subscribe one Page to leadgen (+ messages when IG is linked) and save the integration. */
+const connectOneFacebookPage = async (agencyUuid: string, page: any) => {
+    if (!page?.id || !page?.access_token) throw new MetaError("Invalid Facebook Page");
+    const pageId = String(page.id);
+    const other: any = await LeadIntegration.findOne({
+        where: { type: "facebook", external_id: pageId, status: "active", agency_uuid: { [Op.ne]: agencyUuid } },
+        attributes: ["id"],
+    });
+    if (other) throw new MetaError("already connected to another agency");
+
+    const ig = page.instagram_business_account?.id ? page.instagram_business_account : null;
+    let igSubscribed = false;
+    // "messages" also brings Instagram DMs of the linked account (when the app has instagram_manage_messages)
+    if (ig) {
+        try {
+            await graphPost(`${pageId}/subscribed_apps`, null, { subscribed_fields: "leadgen,messages", access_token: page.access_token });
+            igSubscribed = true;
+        } catch {
+            await graphPost(`${pageId}/subscribed_apps`, null, { subscribed_fields: "leadgen", access_token: page.access_token });
+        }
+    } else {
+        await graphPost(`${pageId}/subscribed_apps`, null, { subscribed_fields: "leadgen", access_token: page.access_token });
+    }
+
+    const connectedInstagram: string[] = [];
+    const skippedIg: { name: string; reason: string }[] = [];
+    if (ig) await saveInstagramAccount(agencyUuid, page, ig, igSubscribed, connectedInstagram, skippedIg);
+
+    const existing: any = await LeadIntegration.findOne({ where: { agency_uuid: agencyUuid, type: "facebook", external_id: pageId } });
+    const prevSettings = existing ? (parseJsonValue(existing.dataValues.settings) || {}) : {};
+    // New Page: no forms until agency picks (stops "all leads" on connect). Reconnect keeps prior selection.
+    const selectedFormIds = existing
+        ? (Object.prototype.hasOwnProperty.call(prevSettings, "selected_form_ids") ? prevSettings.selected_form_ids : null)
+        : [];
+    const values = {
+        name: page.name || `Page ${pageId}`,
+        credentials: encryptJson({ page_access_token: page.access_token }),
+        settings: {
+            ...prevSettings,
+            page_id: pageId,
+            page_name: page.name || null,
+            selected_form_ids: selectedFormIds,
+            // off until forms are chosen; agency can turn on in the form picker
+            auto_sync: Array.isArray(selectedFormIds) && selectedFormIds.length === 0
+                ? false
+                : (prevSettings.auto_sync === false ? false : true),
+        },
+        status: "active",
+        last_error: null,
+    };
+    if (existing) await LeadIntegration.update(values, { where: { id: existing.dataValues.id } });
+    else await LeadIntegration.create({ ...values, agency_uuid: agencyUuid, type: "facebook", external_id: pageId, public_key: generatePublicKey() });
+    return { name: values.name as string, instagram: connectedInstagram, skipped: skippedIg };
+};
+
+/** OAuth step 2: connect only the Pages the agency selected. */
+export const connectSelectedFacebookPages = async (agencyUuid: string, pending: string, pageIdsRaw: unknown) => {
+    const session = readPendingToken(pending, agencyUuid);
+    if (!session) throw new MetaError("Facebook session expired. Click Connect Facebook Pages again.");
+    const wanted = new Set(
+        (Array.isArray(pageIdsRaw) ? pageIdsRaw : [])
+            .map((id) => String(id || "").replace(/\D/g, ""))
+            .filter(Boolean),
+    );
+    if (!wanted.size) throw new MetaError("Select at least one Facebook Page");
+
+    const rawPages = await loadGrantedFacebookPages(session.userAccessToken);
     const connected: string[] = [];
     const connectedInstagram: string[] = [];
     const skipped: { name: string; reason: string }[] = [];
-    for (const page of pages) {
-        if (!page?.id || !page?.access_token) continue;
-        // a page can feed only one agency, otherwise we would not know where its leads belong
-        const other: any = await LeadIntegration.findOne({
-            where: { type: "facebook", external_id: String(page.id), status: "active", agency_uuid: { [Op.ne]: agencyUuid } },
-            attributes: ["id"],
-        });
-        if (other) {
-            skipped.push({ name: page.name, reason: "already connected to another agency" });
-            continue;
-        }
-        const ig = page.instagram_business_account?.id ? page.instagram_business_account : null;
-        let igSubscribed = false;
+
+    for (const page of rawPages) {
+        const id = page?.id ? String(page.id) : "";
+        if (!id || !wanted.has(id)) continue;
         try {
-            // "messages" also brings Instagram DMs of the linked account (when the app has instagram_manage_messages)
-            if (ig) {
-                try {
-                    await graphPost(`${page.id}/subscribed_apps`, null, { subscribed_fields: "leadgen,messages", access_token: page.access_token });
-                    igSubscribed = true;
-                } catch {
-                    await graphPost(`${page.id}/subscribed_apps`, null, { subscribed_fields: "leadgen", access_token: page.access_token });
-                }
-            } else {
-                await graphPost(`${page.id}/subscribed_apps`, null, { subscribed_fields: "leadgen", access_token: page.access_token });
-            }
+            const result = await connectOneFacebookPage(agencyUuid, page);
+            connected.push(result.name);
+            connectedInstagram.push(...result.instagram);
+            skipped.push(...result.skipped);
         } catch (error: any) {
-            skipped.push({ name: page.name, reason: error.message });
-            continue;
+            skipped.push({ name: page.name || id, reason: error.message || "Could not connect" });
         }
-        if (ig) await saveInstagramAccount(agencyUuid, page, ig, igSubscribed, connectedInstagram, skipped);
-        const existing: any = await LeadIntegration.findOne({ where: { agency_uuid: agencyUuid, type: "facebook", external_id: String(page.id) } });
-        const values = {
-            name: page.name || `Page ${page.id}`,
-            credentials: encryptJson({ page_access_token: page.access_token }),
-            settings: { page_id: String(page.id), page_name: page.name || null },
-            status: "active",
-            last_error: null,
-        };
-        if (existing) await LeadIntegration.update(values, { where: { id: existing.dataValues.id } });
-        else await LeadIntegration.create({ ...values, agency_uuid: agencyUuid, type: "facebook", external_id: String(page.id), public_key: generatePublicKey() });
-        connected.push(page.name || String(page.id));
     }
-    return { connected, instagram: connectedInstagram, skipped, total: pages.length };
+    if (!connected.length && !skipped.length) throw new MetaError("None of the selected Pages were available on this Facebook login");
+    return { connected, instagram: connectedInstagram, skipped, total: wanted.size };
+};
+
+/** @deprecated Prefer beginFacebookConnect + connectSelectedFacebookPages (kept for older callers). */
+export const connectFacebookPages = async (agencyUuid: string, code: string) => {
+    const started = await beginFacebookConnect(agencyUuid, code);
+    const pageIds = started.pages.filter((p) => !p.blocked).map((p) => p.id);
+    if (!pageIds.length) return { connected: [], instagram: [], skipped: started.pages.filter((p) => p.blocked).map((p) => ({ name: p.name, reason: p.reason || "blocked" })), total: started.total };
+    return connectSelectedFacebookPages(agencyUuid, started.pending, pageIds);
 };
 
 /**
@@ -225,10 +335,23 @@ export const connectFacebookPageToken = async (agencyUuid: string, pageIdRaw: st
     if (ig) await saveInstagramAccount(agencyUuid, page, ig, igSubscribed, connectedInstagram, skipped);
 
     const existing: any = await LeadIntegration.findOne({ where: { agency_uuid: agencyUuid, type: "facebook", external_id: pageId } });
+    const prevSettings = existing ? (parseJsonValue(existing.dataValues.settings) || {}) : {};
+    const selectedFormIds = existing
+        ? (Object.prototype.hasOwnProperty.call(prevSettings, "selected_form_ids") ? prevSettings.selected_form_ids : null)
+        : [];
     const values = {
         name: page.name,
         credentials: encryptJson({ page_access_token: token }),
-        settings: { page_id: pageId, page_name: page.name, connected_via: "page_token" },
+        settings: {
+            ...prevSettings,
+            page_id: pageId,
+            page_name: page.name,
+            connected_via: "page_token",
+            selected_form_ids: selectedFormIds,
+            auto_sync: Array.isArray(selectedFormIds) && selectedFormIds.length === 0
+                ? false
+                : (prevSettings.auto_sync === false ? false : true),
+        },
         status: "active",
         last_error: subscribeError,
     };
@@ -413,6 +536,20 @@ const importFacebookLead = async (integration: any, lead: any) =>
         integrationId: integration.dataValues.id,
     });
 
+/** null = all forms; string[] = only those form ids (empty array = sync none). */
+const selectedFormIds = (integration: any): string[] | null => {
+    const settings = integrationSettings(integration);
+    if (!Array.isArray(settings.selected_form_ids)) return null;
+    return settings.selected_form_ids.map((id: any) => String(id)).filter(Boolean);
+};
+
+const formAllowed = (integration: any, formId: unknown) => {
+    const allowed = selectedFormIds(integration);
+    if (allowed === null) return true;
+    if (!formId) return false;
+    return allowed.includes(String(formId));
+};
+
 /** Webhook "leadgen" change -> fetch the lead with the page token -> CRM. */
 export const handleLeadgenChange = async (value: any) => {
     const pageId = value?.page_id ? String(value.page_id) : null;
@@ -423,7 +560,10 @@ export const handleLeadgenChange = async (value: any) => {
     const token = pageToken(integration);
     if (!token) return markError(integration, "Page token missing - please reconnect Facebook");
     try {
+        // webhook may include form_id; skip early when the agency turned that form off
+        if (value?.form_id && !formAllowed(integration, value.form_id)) return;
         const lead = await graphGet(leadgenId, { fields: LEAD_FIELDS, access_token: token });
+        if (!formAllowed(integration, lead?.form_id || value?.form_id)) return;
         await importFacebookLead(integration, lead);
         await LeadIntegration.update({ last_error: null }, { where: { id: integration.dataValues.id } });
     } catch (error: any) {
@@ -432,16 +572,56 @@ export const handleLeadgenChange = async (value: any) => {
     }
 };
 
-/** Pull recent leads of every form on the page (catches anything a webhook missed). */
+/** List Lead Forms on a connected Page (for the agency picker). */
+export const listFacebookLeadForms = async (integration: any) => {
+    const token = pageToken(integration);
+    if (!token) throw new MetaError("Page token missing - please reconnect Facebook");
+    const pageId = integration.dataValues.external_id;
+    const forms = await graphGet(`${pageId}/leadgen_forms`, { fields: "id,name,status,leads_count", limit: 100, access_token: token });
+    const selected = selectedFormIds(integration);
+    return {
+        forms: (forms?.data || []).map((f: any) => ({
+            id: String(f.id),
+            name: f.name || `Form ${f.id}`,
+            status: f.status || null,
+            leads_count: typeof f.leads_count === "number" ? f.leads_count : null,
+            selected: selected === null ? true : selected.includes(String(f.id)),
+        })),
+        // null means "all forms" in settings; UI shows every form checked
+        all_forms: selected === null,
+        auto_sync: integrationSettings(integration).auto_sync !== false,
+    };
+};
+
+/** Save which Lead Forms to sync (+ optional auto-sync flag). Pass form_ids=null to keep syncing all. */
+export const saveFacebookLeadForms = async (integration: any, formIdsRaw: unknown, autoSyncRaw?: unknown) => {
+    const settings = { ...integrationSettings(integration) };
+    if (formIdsRaw !== undefined) {
+        if (formIdsRaw === null) settings.selected_form_ids = null;
+        else if (Array.isArray(formIdsRaw)) {
+            settings.selected_form_ids = formIdsRaw.map((id) => String(id || "").replace(/\D/g, "")).filter(Boolean);
+        } else {
+            throw new MetaError("form_ids must be an array (or null for all forms)");
+        }
+    }
+    if (autoSyncRaw !== undefined) settings.auto_sync = Boolean(autoSyncRaw);
+    await LeadIntegration.update({ settings, last_error: null }, { where: { id: integration.dataValues.id } });
+    return listFacebookLeadForms(await LeadIntegration.findByPk(integration.dataValues.id));
+};
+
+/** Pull recent leads of selected forms on the page (catches anything a webhook missed). */
 export const syncFacebookPage = async (integration: any, days = 7) => {
     const token = pageToken(integration);
     if (!token) throw new MetaError("Page token missing - please reconnect Facebook");
     const pageId = integration.dataValues.external_id;
     const since = Math.floor((Date.now() - days * 24 * 60 * 60 * 1000) / 1000);
-    let created = 0, duplicates = 0, failed = 0;
+    const allowed = selectedFormIds(integration);
+    let created = 0, duplicates = 0, failed = 0, formsSynced = 0;
     try {
         const forms = await graphGet(`${pageId}/leadgen_forms`, { fields: "id,name,status", limit: 100, access_token: token });
         for (const form of forms?.data || []) {
+            if (allowed !== null && !allowed.includes(String(form.id))) continue;
+            formsSynced++;
             let next: string | null = null;
             let page = 0;
             do {
@@ -466,11 +646,29 @@ export const syncFacebookPage = async (integration: any, days = 7) => {
             } while (next && page < 20);
         }
         await LeadIntegration.update({ last_synced_at: new Date(), last_error: null }, { where: { id: integration.dataValues.id } });
-        return { created, duplicates, failed };
+        return { created, duplicates, failed, forms: formsSynced };
     } catch (error: any) {
         await markError(integration, error.message || "Facebook sync failed");
         throw error;
     }
+};
+
+/** Scheduled pull for Pages with auto_sync on (webhook backup). */
+export const pullAllFacebook = async () => {
+    const rows: any[] = await LeadIntegration.findAll({ where: { type: "facebook", status: "active" } });
+    let synced = 0;
+    for (const integration of rows) {
+        const settings = integrationSettings(integration);
+        if (settings.auto_sync === false) continue;
+        try {
+            // short window keeps Graph calls light; webhooks cover real-time
+            await syncFacebookPage(integration, 2);
+            synced++;
+        } catch (error: any) {
+            console.error(`Facebook auto-sync failed for ${integration.dataValues.uuid}`, error?.message || error);
+        }
+    }
+    return { synced, total: rows.length };
 };
 
 // ---------------------------------------------------------------- WhatsApp Cloud API

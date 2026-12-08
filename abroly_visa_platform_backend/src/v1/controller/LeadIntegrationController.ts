@@ -182,9 +182,11 @@ class LeadIntegrationController {
             if (integration.dataValues.status !== "active") return returnHelper(res, 200, false, "Turn the integration on first");
             if (integration.dataValues.type === "facebook") {
                 try {
-                    const r = await syncFacebookPage(integration, 7);
+                    const daysRaw = Number(req.body?.days);
+                    const days = Number.isFinite(daysRaw) && daysRaw >= 1 && daysRaw <= 30 ? Math.floor(daysRaw) : 7;
+                    const r = await syncFacebookPage(integration, days);
                     const fresh = await LeadIntegration.findByPk(integration.dataValues.id);
-                    return returnHelper(res, 200, true, `Sync done (last 7 days) - ${r.created} new, ${r.duplicates} already imported`, presentIntegration(req, fresh));
+                    return returnHelper(res, 200, true, `Sync done (last ${days} days, ${r.forms} form(s)) - ${r.created} new, ${r.duplicates} already imported`, presentIntegration(req, fresh));
                 } catch (error: any) {
                     const fresh = await LeadIntegration.findByPk(integration.dataValues.id);
                     return returnHelper(res, 200, false, `Facebook said: ${error.message}`, presentIntegration(req, fresh));

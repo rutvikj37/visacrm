@@ -87,6 +87,7 @@ const LeadSources = () => {
     const [crmKey, setCrmKey] = useState("");
     const [toDelete, setToDelete] = useState<any>(null);
     const [metaConfig, setMetaConfig] = useState({ facebook: false, webhook: false });
+    const [facebookPending, setFacebookPending] = useState<string | null>(null);
     const [params, setParams] = useSearchParams();
     // SaaS plan: which sources the agency may connect (no plan = all)
     const subscription = useSelector((state: any) => state.login.subscription);
@@ -123,16 +124,23 @@ const LeadSources = () => {
 
     useEffect(() => { load(); }, [load]);
 
-    // coming back from Facebook: show the result once
+    // coming back from Facebook: open Page picker, or show the result once
     useEffect(() => {
         const result = params.get("meta");
         if (!result) return;
         const message = params.get("meta_message") || "";
-        if (result === "connected") SuccessToast(message || "Facebook connected");
-        else ErrorToast(message || "Facebook was not connected");
+        const pending = params.get("meta_pending") || "";
+        if (result === "pick_pages" && pending) {
+            setFacebookPending(pending);
+        } else if (result === "connected") {
+            SuccessToast(message || "Facebook connected");
+        } else if (result !== "pick_pages") {
+            ErrorToast(message || "Facebook was not connected");
+        }
         const next = new URLSearchParams(params);
         next.delete("meta");
         next.delete("meta_message");
+        next.delete("meta_pending");
         setParams(next, { replace: true });
     }, []);
 
@@ -412,7 +420,15 @@ const LeadSources = () => {
             )}
             {/* Meta */}
             {isLocked("facebook") ? <LockedSource title="Facebook & Instagram Lead Ads" /> : (
-            <FacebookSourceCard integrations={integrations} configured={metaConfig} busy={busy} call={call} onRemove={(i) => { setToDelete(i); deleteConfirm.onOpen(); }} />
+            <FacebookSourceCard
+                integrations={integrations}
+                configured={metaConfig}
+                busy={busy}
+                call={call}
+                pendingToken={facebookPending}
+                onPendingHandled={() => setFacebookPending(null)}
+                onRemove={(i) => { setToDelete(i); deleteConfirm.onOpen(); }}
+            />
             )}
             {isLocked("instagram") ? <LockedSource title="Instagram DMs" /> : (
             <InstagramSourceCard integrations={integrations} hasFacebook={integrations.some((i) => i.type === "facebook")} busy={busy} call={call} onRemove={(i) => { setToDelete(i); deleteConfirm.onOpen(); }} />

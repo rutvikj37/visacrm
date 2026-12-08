@@ -9,8 +9,10 @@ import CrmLead from "../../model/CrmLead";
 import { decryptJson, encryptJson, generatePublicKey } from "../../helpers/crypto";
 import { logActivity } from "../../services/leadIngestion";
 import {
-    MetaError, buildOAuthUrl, connectFacebookPages, connectFacebookPageToken, ensureMetaConfig, handleLeadgenChange, handleWhatsappChange, metaConfigured,
-    readOAuthState, sendWhatsappText, sendInstagramText, handleInstagramEntry, verifyWebhookSignature, verifyWhatsapp, waCredentials, webhookVerifyToken,
+    MetaError, beginFacebookConnect, buildOAuthUrl, connectFacebookPageToken, connectSelectedFacebookPages, ensureMetaConfig,
+    handleLeadgenChange, handleWhatsappChange, listFacebookLeadForms, listPendingFacebookPages, metaConfigured,
+    readOAuthState, saveFacebookLeadForms, sendWhatsappText, sendInstagramText, handleInstagramEntry,
+    verifyWebhookSignature, verifyWhatsapp, waCredentials, webhookVerifyToken,
 } from "../../services/meta";
 
 const ctx = (req: RequestWithUser) => {
@@ -118,20 +120,21 @@ class MetaController {
         if (!state) return simplePage(res, "Link expired", "Please go back to Lead Sources and click Connect Facebook again.");
         const finish = (params: Record<string, string>) => {
             const url = state.returnUrl ? backTo(state.returnUrl, params) : null;
-            return url ? res.redirect(303, url) : simplePage(res, params.meta === "connected" ? "Connected" : "Not connected", params.meta_message || "You can close this window.");
+            return url ? res.redirect(303, url) : simplePage(res, params.meta === "pick_pages" || params.meta === "connected" ? "Connected" : "Not connected", params.meta_message || "You can close this window.");
         };
         if (req.query.error || !req.query.code) {
             return finish({ meta: "cancelled", meta_message: String(req.query.error_description || "Facebook connection was cancelled") });
         }
         try {
-            const result = await connectFacebookPages(state.agencyUuid, String(req.query.code));
-            if (!result.connected.length) {
-                const why = result.skipped.length ? result.skipped.map((s) => `${s.name}: ${s.reason}`).join("; ") : "No Facebook Pages were selected";
-                return finish({ meta: "failed", meta_message: why.slice(0, 300) });
+            // Do not auto-connect every granted Page — agency picks Pages (and later Lead Forms) in the CRM.
+            const started = await beginFacebookConnect(state.agencyUuid, String(req.query.code));
+            if (!started.pages.length) {
+                return finish({ meta: "failed", meta_message: "No Facebook Pages were available on this login" });
             }
             return finish({
-                meta: "connected",
-                meta_message: `Connected: ${result.connected.join(", ")}${result.instagram?.length ? `. Instagram: ${result.instagram.join(", ")}` : ""}${result.skipped.length ? `. Skipped: ${result.skipped.map((s) => s.name).join(", ")}` : ""}`.slice(0, 300),
+                meta: "pick_pages",
+                meta_pending: started.pending,
+                meta_message: `Select which Pages to connect (${started.pages.length} available)`,
             });
         } catch (error: any) {
             console.error("Facebook connect failed", error?.message);
@@ -186,6 +189,77 @@ class MetaController {
         } catch (error: any) {
             if (error instanceof MetaError) return returnHelper(res, 200, false, error.message);
             console.error("save facebook page failed", error);
+            return returnHelper(res, 500, false, "Something went wrong");
+        }
+    }
+
+    // POST /crm/meta/facebook/pending_pages { pending }
+    async pendingFacebookPages(req: RequestWithUser, res: Response) {
+        try {
+            await ensureMetaConfig();
+            const { agencyUuid, isOwner } = ctx(req);
+            if (!isOwner) return returnHelper(res, 200, false, "Only the agency owner can connect Facebook");
+            const pages = await listPendingFacebookPages(agencyUuid, String(req.body?.pending || ""));
+            return returnHelper(res, 200, true, "Facebook Pages", { pages });
+        } catch (error: any) {
+            if (error instanceof MetaError) return returnHelper(res, 200, false, error.message);
+            console.error("pending facebook pages failed", error);
+            return returnHelper(res, 500, false, "Something went wrong");
+        }
+    }
+
+    // POST /crm/meta/facebook/connect_pages { pending, page_ids: string[] }
+    async connectFacebookPagesSelected(req: RequestWithUser, res: Response) {
+        try {
+            await ensureMetaConfig();
+            const { agencyUuid, isOwner } = ctx(req);
+            if (!isOwner) return returnHelper(res, 200, false, "Only the agency owner can connect Facebook");
+            try { await assertSourceAllowed(agencyUuid, "facebook"); } catch (e: any) { return returnHelper(res, 200, false, e.message); }
+
+            const result = await connectSelectedFacebookPages(agencyUuid, String(req.body?.pending || ""), req.body?.page_ids);
+            if (!result.connected.length) {
+                const why = result.skipped.length ? result.skipped.map((s) => `${s.name}: ${s.reason}`).join("; ") : "No Pages connected";
+                return returnHelper(res, 200, false, why.slice(0, 300), result);
+            }
+            const msg = `Connected: ${result.connected.join(", ")}${result.instagram?.length ? `. Instagram: ${result.instagram.join(", ")}` : ""}${result.skipped.length ? `. Skipped: ${result.skipped.map((s) => s.name).join(", ")}` : ""}`;
+            return returnHelper(res, 200, true, msg.slice(0, 300), result);
+        } catch (error: any) {
+            if (error instanceof MetaError) return returnHelper(res, 200, false, error.message);
+            console.error("connect facebook pages failed", error);
+            return returnHelper(res, 500, false, "Something went wrong");
+        }
+    }
+
+    // GET /crm/meta/facebook/:uuid/forms
+    async facebookForms(req: RequestWithUser, res: Response) {
+        try {
+            await ensureMetaConfig();
+            const { agencyUuid, isOwner } = ctx(req);
+            if (!isOwner) return returnHelper(res, 200, false, "Only the agency owner can manage Facebook forms");
+            const integration: any = await LeadIntegration.findOne({ where: { uuid: req.params.uuid, agency_uuid: agencyUuid, type: "facebook" } });
+            if (!integration) return returnHelper(res, 200, false, "Facebook Page not found");
+            const data = await listFacebookLeadForms(integration);
+            return returnHelper(res, 200, true, "Lead forms", data);
+        } catch (error: any) {
+            if (error instanceof MetaError) return returnHelper(res, 200, false, error.message);
+            console.error("list facebook forms failed", error);
+            return returnHelper(res, 500, false, "Something went wrong");
+        }
+    }
+
+    // POST /crm/meta/facebook/:uuid/forms { form_ids?: string[]|null, auto_sync?: boolean }
+    async saveFacebookForms(req: RequestWithUser, res: Response) {
+        try {
+            await ensureMetaConfig();
+            const { agencyUuid, isOwner } = ctx(req);
+            if (!isOwner) return returnHelper(res, 200, false, "Only the agency owner can manage Facebook forms");
+            const integration: any = await LeadIntegration.findOne({ where: { uuid: req.params.uuid, agency_uuid: agencyUuid, type: "facebook" } });
+            if (!integration) return returnHelper(res, 200, false, "Facebook Page not found");
+            const data = await saveFacebookLeadForms(integration, req.body?.form_ids, req.body?.auto_sync);
+            return returnHelper(res, 200, true, "Lead form selection saved", data);
+        } catch (error: any) {
+            if (error instanceof MetaError) return returnHelper(res, 200, false, error.message);
+            console.error("save facebook forms failed", error);
             return returnHelper(res, 500, false, "Something went wrong");
         }
     }

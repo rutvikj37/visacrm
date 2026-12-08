@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Button, Card, CardBody, CardHeader, Chip, Input, Switch } from "@heroui/react";
+import { useEffect, useRef, useState } from "react";
+import { Button, Card, CardBody, CardHeader, Checkbox, Chip, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Switch } from "@heroui/react";
 import { Copy, Facebook, MessageCircle, RefreshCw, Trash2 } from "lucide-react";
 import useApiCallUtils from "@/hooks/useApiCallUtils";
 import { ErrorToast, SuccessToast } from "@/utils/Toaster";
@@ -13,6 +13,9 @@ interface CardProps {
     busy: string | null;
     call: (key: string, url: string, body?: object) => Promise<any>;
     onRemove: (integration: any) => void;
+    /** Set after Facebook OAuth returns so the agency can pick Pages. */
+    pendingToken?: string | null;
+    onPendingHandled?: () => void;
 }
 
 const copy = async (text: string) => {
@@ -32,13 +35,239 @@ const Stats = ({ i }: { i: any }) => (
     </div>
 );
 
-export const FacebookSourceCard = ({ integrations, configured, busy, call, onRemove }: CardProps) => {
+type PendingPage = { id: string; name: string; already_connected: boolean; blocked: boolean; reason: string | null };
+type LeadForm = { id: string; name: string; status: string | null; leads_count: number | null; selected: boolean };
+
+const needsFormPick = (page: any) => Array.isArray(page?.settings?.selected_form_ids) && page.settings.selected_form_ids.length === 0;
+
+const PageFormsPanel = ({
+    page,
+    busy,
+    call,
+    autoOpen = false,
+}: {
+    page: any;
+    busy: string | null;
+    call: (key: string, url: string, body?: object) => Promise<any>;
+    autoOpen?: boolean;
+}) => {
+    const { commonGetAPICalls } = useApiCallUtils();
+    const [forms, setForms] = useState<LeadForm[]>([]);
+    const [allForms, setAllForms] = useState(false);
+    const [autoSync, setAutoSync] = useState(false);
+    const [selected, setSelected] = useState<Set<string>>(new Set());
+    const [loadingForms, setLoadingForms] = useState(false);
+    const [savingForms, setSavingForms] = useState(false);
+    const [open, setOpen] = useState(false);
+    const autoOpened = useRef(false);
+    const mustPick = needsFormPick(page);
+
+    const loadForms = async () => {
+        setLoadingForms(true);
+        const { success, data, message } = await commonGetAPICalls(`/crm/meta/facebook/${page.uuid}/forms`);
+        setLoadingForms(false);
+        if (!success) {
+            ErrorToast(message || "Could not load lead forms");
+            return;
+        }
+        const list: LeadForm[] = data?.forms || [];
+        setForms(list);
+        setAllForms(Boolean(data?.all_forms));
+        setAutoSync(data?.auto_sync !== false);
+        setSelected(new Set(list.filter((f) => f.selected).map((f) => f.id)));
+        setOpen(true);
+    };
+
+    useEffect(() => {
+        if (autoOpened.current) return;
+        if ((autoOpen || mustPick) && page.status === "active") {
+            autoOpened.current = true;
+            loadForms();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [autoOpen, page.uuid, mustPick, page.status]);
+
+    const toggleForm = (id: string) => {
+        setSelected((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+        setAllForms(false);
+    };
+
+    const selectAll = () => {
+        setSelected(new Set(forms.map((f) => f.id)));
+        setAllForms(true);
+    };
+
+    const saveFormsAndReload = async () => {
+        if (!allForms && selected.size === 0) {
+            ErrorToast("Select at least one lead form (or Select all)");
+            return;
+        }
+        setSavingForms(true);
+        const body = {
+            // null = keep syncing every form on the Page
+            form_ids: allForms ? null : Array.from(selected),
+            auto_sync: autoSync,
+        };
+        const result = await call(`forms-${page.uuid}`, `crm/meta/facebook/${page.uuid}/forms`, body);
+        setSavingForms(false);
+        if (result.success) setOpen(false);
+    };
+
+    const formSummary = () => {
+        const ids = page.settings?.selected_form_ids;
+        if (!Array.isArray(ids)) return "All lead forms";
+        if (ids.length === 0) return "No forms selected — leads paused";
+        return `${ids.length} form(s) selected`;
+    };
+
+    return (
+        <div className="flex flex-col gap-2">
+            {mustPick && (
+                <div className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-800">
+                    Choose which Instant Forms to sync. Until you save a selection, new Facebook leads will not import.
+                </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-default-500">
+                <span>{formSummary()}</span>
+                <span>·</span>
+                <span>Auto-refresh: <b className="text-default-700">{page.settings?.auto_sync === false ? "Off" : "On"}</b></span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+                <Button
+                    size="sm"
+                    color={mustPick ? "primary" : "default"}
+                    variant={mustPick ? "solid" : "flat"}
+                    isLoading={loadingForms}
+                    isDisabled={page.status !== "active"}
+                    onPress={loadForms}
+                >
+                    Choose lead forms
+                </Button>
+                <Button size="sm" variant="flat" startContent={<RefreshCw size={14} />} isLoading={busy === `s${page.uuid}`}
+                    isDisabled={page.status !== "active" || mustPick}
+                    onPress={() => call(`s${page.uuid}`, `crm/integrations/${page.uuid}/sync`, { days: 7 })}>
+                    Sync leads
+                </Button>
+            </div>
+
+            <Modal isOpen={open} onOpenChange={setOpen} size="lg" scrollBehavior="inside" isDismissable={!mustPick}>
+                <ModalContent>
+                    <ModalHeader>Lead forms — {page.name}</ModalHeader>
+                    <ModalBody className="gap-3">
+                        <p className="text-sm text-default-500">
+                            Pick which Instant Forms should send leads into CRM. Webhooks and Sync both respect this list.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <Button size="sm" variant="flat" onPress={selectAll} isDisabled={!forms.length}>Select all</Button>
+                            <div className="flex items-center gap-2 text-sm">
+                                <Switch size="sm" isSelected={autoSync} onValueChange={setAutoSync} aria-label="Auto-refresh leads" />
+                                <span>Auto-refresh every 15 min</span>
+                            </div>
+                        </div>
+                        {!forms.length && !loadingForms && (
+                            <div className="text-sm text-default-500 rounded-lg border border-default-200 p-3">
+                                No lead forms found on this Page yet. Create an Instant Form in Meta Ads Manager, then open this again.
+                            </div>
+                        )}
+                        <div className="flex flex-col gap-2">
+                            {forms.map((f) => (
+                                <label key={f.id} className="flex items-start gap-3 rounded-xl border border-default-200 p-3 cursor-pointer">
+                                    <Checkbox isSelected={selected.has(f.id)} onValueChange={() => toggleForm(f.id)} aria-label={f.name} />
+                                    <div className="min-w-0 flex-1">
+                                        <div className="font-medium truncate">{f.name}</div>
+                                        <div className="text-xs text-default-500 flex flex-wrap gap-x-3">
+                                            {f.status && <span>Status: {f.status}</span>}
+                                            {typeof f.leads_count === "number" && <span>Leads: {f.leads_count}</span>}
+                                            <span className="font-mono">ID {f.id}</span>
+                                        </div>
+                                    </div>
+                                </label>
+                            ))}
+                        </div>
+                    </ModalBody>
+                    <ModalFooter>
+                        {!mustPick && <Button variant="light" onPress={() => setOpen(false)}>Cancel</Button>}
+                        <Button color="primary" isLoading={savingForms || busy === `forms-${page.uuid}`} onPress={saveFormsAndReload}
+                            isDisabled={forms.length > 0 && !allForms && selected.size === 0}>
+                            Save selection
+                        </Button>
+                    </ModalFooter>
+                </ModalContent>
+            </Modal>
+        </div>
+    );
+};
+
+export const FacebookSourceCard = ({ integrations, configured, busy, call, onRemove, pendingToken, onPendingHandled }: CardProps) => {
     const { commonPostAPICall } = useApiCallUtils();
     const pages = integrations.filter((i) => i.type === "facebook");
     const [connecting, setConnecting] = useState(false);
     const [showToken, setShowToken] = useState(false);
     const [tokenForm, setTokenForm] = useState({ page_id: "", page_access_token: "", page_name: "" });
     const setTok = (k: keyof typeof tokenForm) => (v: string) => setTokenForm((f) => ({ ...f, [k]: v }));
+
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const [pending, setPending] = useState<string | null>(null);
+    const [pendingPages, setPendingPages] = useState<PendingPage[]>([]);
+    const [picked, setPicked] = useState<Set<string>>(new Set());
+    const [loadingPending, setLoadingPending] = useState(false);
+    const [savingPages, setSavingPages] = useState(false);
+    const [openFormsFor, setOpenFormsFor] = useState<string | null>(null);
+
+    const openPicker = async (token: string) => {
+        setPending(token);
+        setLoadingPending(true);
+        setPickerOpen(true);
+        const { success, data, message } = await commonPostAPICall({ pending: token }, "crm/meta/facebook/pending_pages", true);
+        setLoadingPending(false);
+        if (!success) {
+            setPickerOpen(false);
+            onPendingHandled?.();
+            return;
+        }
+        const list: PendingPage[] = data?.pages || [];
+        setPendingPages(list);
+        setPicked(new Set(list.filter((p) => !p.blocked).map((p) => p.id)));
+    };
+
+    useEffect(() => {
+        if (pendingToken) openPicker(pendingToken);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pendingToken]);
+
+    const togglePage = (id: string, blocked: boolean) => {
+        if (blocked) return;
+        setPicked((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    };
+
+    const connectSelected = async () => {
+        if (!pending) return;
+        setSavingPages(true);
+        const result = await call("fb-pages", "crm/meta/facebook/connect_pages", {
+            pending,
+            page_ids: Array.from(picked),
+        });
+        setSavingPages(false);
+        if (result.success) {
+            setPickerOpen(false);
+            setPending(null);
+            setPendingPages([]);
+            // After Pages connect, open form picker on the first selected Page
+            const firstId = Array.from(picked)[0] || null;
+            setOpenFormsFor(firstId);
+            onPendingHandled?.();
+        }
+    };
 
     const connect = async () => {
         setConnecting(true);
@@ -67,8 +296,8 @@ export const FacebookSourceCard = ({ integrations, configured, busy, call, onRem
             </CardHeader>
             <CardBody className="gap-3 pt-0">
                 <p className="text-sm text-default-500">
-                    Connect the Facebook Pages you run lead ads from (Instagram lead ads come through the linked Page).
-                    New form submissions arrive in your Lead Inbox within seconds; use <b>Fetch last 7 days</b> to catch anything missed.
+                    Connect the Facebook Pages you run lead ads from, then choose which Instant Forms sync into CRM.
+                    New form fills arrive in seconds; use <b>Sync leads</b> or keep auto-refresh on for anything missed.
                 </p>
 
                 {configured.facebook ? (
@@ -93,7 +322,7 @@ export const FacebookSourceCard = ({ integrations, configured, busy, call, onRem
                         <p className="text-xs text-default-500">
                             From Meta Business Suite / Graph API Explorer, copy the <b>Page ID</b> and a <b>Page access token</b> with
                             {" "}<code>leads_retrieval</code>, <code>pages_manage_metadata</code>, and <code>pages_show_list</code>.
-                            Then click <b>Fetch last 7 days</b> after connecting.
+                            Then choose lead forms and click <b>Sync leads</b>.
                         </p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <FormField label="Page ID"><Input aria-label="Page ID" inputMode="numeric" value={tokenForm.page_id} onValueChange={setTok("page_id")} /></FormField>
@@ -124,16 +353,63 @@ export const FacebookSourceCard = ({ integrations, configured, busy, call, onRem
                         </div>
                         <Stats i={p} />
                         {p.last_error && <div className="text-sm bg-danger-50 text-danger rounded-lg p-2 break-words">Last problem: {p.last_error}</div>}
+                        <PageFormsPanel
+                            page={p}
+                            busy={busy}
+                            call={call}
+                            autoOpen={Boolean(openFormsFor && (p.settings?.page_id === openFormsFor || p.name === openFormsFor))}
+                        />
                         <div className="flex flex-wrap gap-2">
-                            <Button size="sm" variant="flat" startContent={<RefreshCw size={14} />} isLoading={busy === `s${p.uuid}`} isDisabled={p.status !== "active"}
-                                onPress={() => call(`s${p.uuid}`, `crm/integrations/${p.uuid}/sync`)}>
-                                Fetch last 7 days
-                            </Button>
                             <Button size="sm" variant="flat" color="danger" startContent={<Trash2 size={14} />} onPress={() => onRemove(p)}>Disconnect</Button>
                         </div>
                     </div>
                 ))}
             </CardBody>
+
+            <Modal isOpen={pickerOpen} onOpenChange={(open) => {
+                setPickerOpen(open);
+                if (!open) onPendingHandled?.();
+            }} size="lg" scrollBehavior="inside" isDismissable={!savingPages}>
+                <ModalContent>
+                    <ModalHeader>Select Facebook Pages</ModalHeader>
+                    <ModalBody className="gap-3">
+                        <p className="text-sm text-default-500">
+                            Choose which Pages should send Lead Ads into this CRM. After connecting, open each Page to pick Instant Forms.
+                        </p>
+                        {loadingPending && <div className="text-sm text-default-500">Loading Pages…</div>}
+                        {!loadingPending && !pendingPages.length && (
+                            <div className="text-sm text-default-500">No Pages found on this Facebook login.</div>
+                        )}
+                        <div className="flex flex-col gap-2">
+                            {pendingPages.map((p) => (
+                                <label key={p.id} className={`flex items-start gap-3 rounded-xl border border-default-200 p-3 ${p.blocked ? "opacity-60" : "cursor-pointer"}`}>
+                                    <Checkbox
+                                        isSelected={picked.has(p.id)}
+                                        isDisabled={p.blocked}
+                                        onValueChange={() => togglePage(p.id, p.blocked)}
+                                        aria-label={p.name}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                        <div className="font-medium truncate">{p.name}</div>
+                                        <div className="text-xs text-default-500">
+                                            {p.blocked ? p.reason
+                                                : p.already_connected ? "Already connected — reconnect to refresh token"
+                                                    : `Page ID ${p.id}`}
+                                        </div>
+                                    </div>
+                                </label>
+                            ))}
+                        </div>
+                    </ModalBody>
+                    <ModalFooter>
+                        <Button variant="light" isDisabled={savingPages} onPress={() => { setPickerOpen(false); onPendingHandled?.(); }}>Cancel</Button>
+                        <Button color="primary" isLoading={savingPages || busy === "fb-pages"} onPress={connectSelected}
+                            isDisabled={loadingPending || picked.size === 0}>
+                            Connect selected
+                        </Button>
+                    </ModalFooter>
+                </ModalContent>
+            </Modal>
         </Card>
     );
 };
