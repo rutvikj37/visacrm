@@ -26,6 +26,7 @@ import {
 } from "../../services/leadIngestion";
 import { checklistSummary, normalizeDocChecklist } from "../../services/docChecklist";
 import { importLeadsFromFile, IMPORT_TEMPLATE_CSV } from "../../services/leadImport";
+import { leadSearchOr } from "../../services/leadSearch";
 import { buildPortalInvite, convertLeadToCase, ConversionError, portalInviteLoginCode, sendPortalInviteEmail } from "../../services/leadConversion";
 import { mirrorAllLeadFilesToCase } from "../../services/whatsappCaseMirror";
 import { logPortalSafe } from "../../services/portalLeadActivity";
@@ -137,15 +138,7 @@ class CrmController {
             if (created === "today") where.createdAt = { [Op.between]: [startOfToday(), endOfToday()] };
 
             if (search && search.trim()) {
-                const term = `%${search.trim().slice(0, 100)}%`;
-                const digits = search.replace(/\D/g, "");
-                where[Op.or] = [
-                    { name: { [Op.like]: term } },
-                    { email: { [Op.like]: term } },
-                    { interested_country: { [Op.like]: term } },
-                    { interested_course: { [Op.like]: term } },
-                    ...(digits.length >= 4 ? [{ phone_normalized: { [Op.like]: `%${digits}%` } }] : []),
-                ];
+                where[Op.or] = leadSearchOr(search);
             }
             if (tag && tag.trim()) {
                 // compare on the raw text of the JSON column (works on MySQL and MariaDB)

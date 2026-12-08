@@ -1,4 +1,5 @@
 import { Response } from "express";
+import { leadSearchOr } from "../../services/leadSearch";
 import { Op } from "sequelize";
 import { RequestWithUser } from "../../utils/types";
 import { returnHelper } from "../../helpers/returnHelper";
@@ -107,8 +108,7 @@ class TodayController {
             if (q.length < 2) return returnHelper(res, 200, true, "Search", { results: [] });
             const like = `%${q}%`;
             const digits = q.replace(/\D/g, "");
-            const leadOr: any[] = [{ name: { [Op.like]: like } }, { email: { [Op.like]: like } }, { interested_country: { [Op.like]: like } }];
-            if (digits.length >= 4) leadOr.push({ phone_normalized: { [Op.like]: `%${digits}%` } });
+            const leadOr: any[] = leadSearchOr(q);
             const userOr: any[] = [{ username: { [Op.like]: like } }, { email: { [Op.like]: like } }];
             if (digits.length >= 4) userOr.push({ phone_number: { [Op.like]: `%${digits}%` } });
 
