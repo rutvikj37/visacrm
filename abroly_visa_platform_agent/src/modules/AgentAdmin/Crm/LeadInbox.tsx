@@ -4,6 +4,7 @@ import { CardListSkeleton, ListSkeleton } from "@/components/ui-kit/Skeletons";
 import { undoToast } from "@/components/ui-kit/undoToast";
 import { Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from "@heroui/react";
 import { Drawer, DrawerBody, DrawerContent } from "@heroui/react";
+import { Autocomplete, AutocompleteItem } from "@heroui/react";
 import LeadDetails from "./LeadDetails";
 import LeadCards from "./LeadCards";
 import { BranchPicker, branchName, useBranchAccess, useBranches } from "@/modules/AgentAdmin/Branches/branchShared";
@@ -32,6 +33,41 @@ import {
 
 const PAGE_SIZE = 20;
 type Facet = { value: string; label: string; n: number };
+
+/** Label above a filter (long form questions wrap instead of overlapping the input). */
+const FilterField = ({ label, children }: { label: string; children: React.ReactNode }) => (
+    <div className="flex flex-col gap-1 min-w-0">
+        <span className="text-xs font-medium text-default-600 line-clamp-2 leading-snug" title={label}>{label}</span>
+        {children}
+    </div>
+);
+
+/** Type-to-search picker over one filter's choices (with lead counts). */
+const FacetPicker = ({ label, placeholder, items, value, onChange }: {
+    label: string; placeholder: string; items: Facet[]; value: string; onChange: (value: string) => void;
+}) => (
+    <Autocomplete
+        size="sm"
+        aria-label={label}
+        placeholder={placeholder}
+        defaultItems={items}
+        selectedKey={value || null}
+        onSelectionChange={(key) => onChange(key ? String(key) : "")}
+        menuTrigger="focus"
+        allowsCustomValue={false}
+        popoverProps={{ placement: "bottom-start" }}
+        listboxProps={{ emptyContent: "No match" }}
+    >
+        {(f: Facet) => (
+            <AutocompleteItem key={f.value} textValue={f.label}>
+                <div className="flex items-center justify-between gap-2">
+                    <span className="whitespace-normal">{f.label}</span>
+                    <span className="text-xs text-default-400 shrink-0">{f.n}</span>
+                </div>
+            </AutocompleteItem>
+        )}
+    </Autocomplete>
+);
 
 const StatCard = ({ icon: Icon, label, value, onPress, tone = "default" }: any) => (
     <Card isPressable={!!onPress} onPress={onPress} shadow="sm" className="w-full">
@@ -464,28 +500,29 @@ const LeadInbox = () => {
                             }}>Clear ({dataFilterCount})</Button>
                         )}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
-                        <Select size="sm" label="Date" labelPlacement="outside" placeholder="Any date" selectedKeys={created ? [created] : []} onChange={(e) => updateParam("created", e.target.value)}>
-                            <SelectItem key="today">Today</SelectItem>
-                            <SelectItem key="yesterday">Yesterday</SelectItem>
-                            <SelectItem key="7d">Last 7 days</SelectItem>
-                            <SelectItem key="30d">Last 30 days</SelectItem>
-                        </Select>
-                        {facets.campaigns.length > 0 && (
-                            <Select size="sm" label="Campaign name" labelPlacement="outside" placeholder="All campaigns" selectedKeys={campaign ? [campaign] : []} onChange={(e) => updateParam("campaign", e.target.value)}>
-                                {facets.campaigns.map((f) => <SelectItem key={f.value} textValue={f.label}>{f.label} ({f.n})</SelectItem>)}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-3 gap-y-2">
+                        <FilterField label="Date">
+                            <Select size="sm" aria-label="Date" placeholder="Any date" selectedKeys={created ? [created] : []} onChange={(e) => updateParam("created", e.target.value)}>
+                                <SelectItem key="today">Today</SelectItem>
+                                <SelectItem key="yesterday">Yesterday</SelectItem>
+                                <SelectItem key="7d">Last 7 days</SelectItem>
+                                <SelectItem key="30d">Last 30 days</SelectItem>
                             </Select>
+                        </FilterField>
+                        {facets.campaigns.length > 0 && (
+                            <FilterField label="Campaign name">
+                                <FacetPicker label="Campaign name" placeholder="All campaigns" items={facets.campaigns} value={campaign} onChange={(v) => updateParam("campaign", v)} />
+                            </FilterField>
                         )}
                         {facets.cities.length > 0 && (
-                            <Select size="sm" label="City" labelPlacement="outside" placeholder="All cities" selectedKeys={city ? [city] : []} onChange={(e) => updateParam("city", e.target.value)}>
-                                {facets.cities.map((f) => <SelectItem key={f.value} textValue={f.label}>{f.label} ({f.n})</SelectItem>)}
-                            </Select>
+                            <FilterField label="City">
+                                <FacetPicker label="City" placeholder="All cities" items={facets.cities} value={city} onChange={(v) => updateParam("city", v)} />
+                            </FilterField>
                         )}
                         {facets.questions.map((q) => (
-                            <Select key={q.key} size="sm" label={q.key} labelPlacement="outside" placeholder="Any" selectedKeys={answers[q.key] ? [answers[q.key]] : []}
-                                onChange={(e) => setAnswer(q.key, e.target.value)} classNames={{ label: "truncate" }}>
-                                {q.values.map((f) => <SelectItem key={f.value} textValue={f.label}>{f.label} ({f.n})</SelectItem>)}
-                            </Select>
+                            <FilterField key={q.key} label={q.key}>
+                                <FacetPicker label={q.key} placeholder="Any answer" items={q.values} value={answers[q.key] || ""} onChange={(v) => setAnswer(q.key, v)} />
+                            </FilterField>
                         ))}
                     </div>
                 </div>
