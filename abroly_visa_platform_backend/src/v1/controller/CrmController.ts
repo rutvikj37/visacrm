@@ -70,6 +70,33 @@ const scopeWhere = (req: RequestWithUser) => leadScope(req);
 const findScopedLead = (req: RequestWithUser, uuid: string) =>
     CrmLead.findOne({ where: { ...scopeWhere(req), uuid } });
 
+// India day boundaries for the Lead Inbox date filter (the server clock is UTC)
+const IST_MS = 5.5 * 3600 * 1000;
+const istDayStart = (daysAgo = 0) => {
+    const now = new Date(Date.now() + IST_MS);
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysAgo) - IST_MS);
+};
+const IST_RANGES: Record<string, () => any> = {
+    yesterday: () => ({ [Op.gte]: istDayStart(1), [Op.lt]: istDayStart(0) }),
+    "7d": () => ({ [Op.gte]: istDayStart(6) }),
+    "30d": () => ({ [Op.gte]: istDayStart(29) }),
+};
+
+/** JSON path for one extra key: $."key" with quotes / backslashes escaped. */
+const jsonKeyPath = (key: string) => `$."${key.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
+/** ?answers={"Question": "choice", ...} -> [{ key, value }] (max 10). */
+const parseAnswerFilters = (raw: any): { key: string; value: string }[] => {
+    if (!raw) return [];
+    try {
+        const obj = JSON.parse(String(raw));
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [];
+        return Object.entries(obj)
+            .filter(([k, v]) => k && !k.startsWith("_") && typeof v === "string" && v.trim())
+            .slice(0, 10)
+            .map(([k, v]) => ({ key: k.slice(0, 200), value: String(v).trim().slice(0, 200) }));
+    } catch { return []; }
+};
 const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const endOfToday = () => { const d = new Date(); d.setHours(23, 59, 59, 999); return d; };
 
@@ -136,6 +163,25 @@ class CrmController {
             else if (follow_up === "upcoming") where.next_follow_up_at = { [Op.gt]: endOfToday() };
             if (follow_up && !where.status) where.status = { [Op.notIn]: CLOSED_STATUSES };
             if (created === "today") where.createdAt = { [Op.between]: [startOfToday(), endOfToday()] };
+            else if (created && IST_RANGES[created]) where.createdAt = IST_RANGES[created]();
+
+            // data filters (Lead Inbox filter row): campaign, city and form answers kept in extra
+            const campaign = String(req.query.campaign || "").trim();
+            if (campaign) where.campaign = campaign.slice(0, 255);
+            const city = String(req.query.city || "").trim();
+            if (city) where.city = { [Op.like]: city.slice(0, 120).replace(/[%_\\]/g, "") };
+            const answers = parseAnswerFilters(req.query.answers);
+            if (answers.length) {
+                where[Op.and] = [
+                    ...(where[Op.and] || []),
+                    ...answers.map(({ key, value }) => Sequelize.where(
+                        // the answer as ", a, b, " so one choice of a multi-choice answer matches exactly
+                        Sequelize.fn("CONCAT", ", ", Sequelize.fn("LOWER", Sequelize.fn("JSON_UNQUOTE",
+                            Sequelize.fn("JSON_EXTRACT", Sequelize.col("CrmLead.extra"), jsonKeyPath(key)))), ", "),
+                        { [Op.like]: `%, ${value.toLowerCase().replace(/[%_\\]/g, "")}, %` },
+                    )),
+                ];
+            }
 
             if (search && search.trim()) {
                 where[Op.or] = leadSearchOr(search);
@@ -588,6 +634,60 @@ class CrmController {
             return returnHelper(res, 200, true, "Follow-up scheduled");
         } catch (error) {
             return handleError(res, error, "setFollowUp");
+        }
+    }
+
+    // GET /crm/leads/facets - filter choices from the agency's own leads: campaigns, cities, form answers
+    async leadFacets(req: RequestWithUser, res: Response) {
+        try {
+            const rows: any[] = await CrmLead.findAll({
+                where: { ...scopeWhere(req), ...branchFilter(req) },
+                attributes: ["campaign", "city", "extra"],
+                order: [["createdAt", "DESC"]],
+                limit: 5000,
+            });
+            const campaigns = new Map<string, number>();
+            const cities = new Map<string, { label: string; n: number }>();
+            const questions = new Map<string, Map<string, { label: string; n: number }>>();
+            const order: string[] = [];
+            for (const r of rows) {
+                const l = r.toJSON();
+                if (l.campaign) campaigns.set(l.campaign, (campaigns.get(l.campaign) || 0) + 1);
+                const city = String(l.city || "").trim();
+                if (city) {
+                    const k = city.toLowerCase();
+                    const c = cities.get(k) || { label: city, n: 0 };
+                    c.n++; cities.set(k, c);
+                }
+                let extra: any = l.extra;
+                if (typeof extra === "string") { try { extra = JSON.parse(extra); } catch { extra = null; } }
+                if (!extra || typeof extra !== "object") continue;
+                const keys: string[] = [...(Array.isArray(extra._order) ? extra._order.map(String) : []), ...Object.keys(extra)];
+                for (const key of keys) {
+                    if (!key.startsWith("_") && !order.includes(key)) order.push(key);
+                }
+                for (const [key, value] of Object.entries(extra)) {
+                    if (key.startsWith("_") || value === null || value === undefined || typeof value === "object") continue;
+                    const values = questions.get(key) || new Map();
+                    for (const part of String(value).split(",").map((v) => v.trim()).filter(Boolean)) {
+                        const k = part.toLowerCase();
+                        const v = values.get(k) || { label: part, n: 0 };
+                        v.n++; values.set(k, v);
+                    }
+                    questions.set(key, values);
+                }
+            }
+            const byCount = (a: { n: number }, b: { n: number }) => b.n - a.n;
+            return returnHelper(res, 200, true, "Lead filters", {
+                campaigns: [...campaigns.entries()].map(([label, n]) => ({ value: label, label, n })).sort(byCount),
+                cities: [...cities.values()].sort(byCount).slice(0, 200).map((c) => ({ value: c.label, label: c.label, n: c.n })),
+                // only questions with a short list of choices make a useful filter (not free text)
+                questions: order
+                    .filter((key) => questions.has(key) && questions.get(key)!.size <= 60)
+                    .map((key) => ({ key, values: [...questions.get(key)!.values()].sort(byCount).map((v) => ({ value: v.label, label: v.label, n: v.n })) })),
+            });
+        } catch (error) {
+            return handleError(res, error, "leadFacets");
         }
     }
 

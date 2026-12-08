@@ -101,10 +101,15 @@ export const isFacebookExport = (headers: string[]) => {
     return keys.has("createdtime") && ["platform", "adid", "formid", "campaignid", "campaignname"].some((k) => keys.has(k));
 };
 
-/** "what_is_your_mdrt_2027_status_?" -> "What is your mdrt 2027 status?" */
+// words Meta lowercases in form keys that read better in capitals
+const ACRONYMS = new Set(["usa", "uk", "uae", "nz", "mdrt", "jck", "ielts", "pte", "toefl", "gre", "gmat", "mba", "nri", "gst"]);
+
+/** "what_is_your_mdrt_2027_status_?" -> "What is your MDRT 2027 status?" */
 export const prettyQuestion = (header: string) => {
     const text = header.replace(/_/g, " ").replace(/\s+/g, " ").replace(/\s+([?:.])/g, "$1").trim();
-    return text ? text.charAt(0).toUpperCase() + text.slice(1) : header;
+    if (!text) return header;
+    const words = text.replace(/[A-Za-z]+/g, (w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w));
+    return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
 /** "lab_grown_diamond_business|diamond_factory" -> "lab grown diamond business, diamond factory" */

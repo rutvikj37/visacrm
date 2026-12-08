@@ -51,6 +51,7 @@ crmRoutes.route("/security/totp/disable").post(validateAgent, AgentController.to
 // leads - fixed paths first, then /:uuid
 crmRoutes.route("/leads").get(validateAgent, CrmController.listLeads)
 crmRoutes.route("/leads").post(validateAgent, CrmController.createLead)
+crmRoutes.route("/leads/facets").get(validateAgent, CrmController.leadFacets)
 crmRoutes.route("/onboarding").get(validateAgent, OnboardingController.status)
 crmRoutes.route("/onboarding/hide").post(validateAgent, OnboardingController.hide)
 crmRoutes.route("/sample_data").post(validateAgent, OnboardingController.sampleData)

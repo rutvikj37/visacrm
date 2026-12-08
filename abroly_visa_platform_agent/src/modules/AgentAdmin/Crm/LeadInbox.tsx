@@ -31,6 +31,7 @@ import {
 } from "./savedViews";
 
 const PAGE_SIZE = 20;
+type Facet = { value: string; label: string; n: number };
 
 const StatCard = ({ icon: Icon, label, value, onPress, tone = "default" }: any) => (
     <Card isPressable={!!onPress} onPress={onPress} shadow="sm" className="w-full">
@@ -64,6 +65,13 @@ const LeadInbox = () => {
     const temperature = params.get("temperature") || "";
     const branch = params.get("branch") || "";
     const created = params.get("created") || "";
+    // data filters (agencies with a custom lead layout): campaign, city, form answers
+    const campaign = params.get("campaign") || "";
+    const city = params.get("city") || "";
+    const answersParam = params.get("answers") || "";
+    const answers: Record<string, string> = useMemo(() => {
+        try { const o = JSON.parse(answersParam || "{}"); return o && typeof o === "object" ? o : {}; } catch { return {}; }
+    }, [answersParam]);
     const branches = useBranches();
     const { isOwner: ownerForBranches, myBranch } = useBranchAccess();
     const view = params.get("view") === "board" ? "board" : "list";
@@ -152,7 +160,7 @@ const LeadInbox = () => {
     };
     const stop = { onClick: (e: any) => e.stopPropagation(), onPointerDown: (e: any) => e.stopPropagation(), onKeyDown: (e: any) => e.stopPropagation() };
 
-    const filtered = Boolean(source || assignedTo || followUp || temperature || branch || created || params.get("search") || (status && status !== "all"));
+    const filtered = Boolean(source || assignedTo || followUp || temperature || branch || created || campaign || city || answersParam || params.get("search") || (status && status !== "all"));
     const InboxEmpty = () => filtered ? (
         <EmptyState compact icon={Inbox} title="No leads match these filters" text="Try another status or clear the filters."
             actions={<Button size="sm" variant="flat" onPress={() => setParams(new URLSearchParams(), { replace: true })}>Clear filters</Button>} />
@@ -206,10 +214,28 @@ const LeadInbox = () => {
         if (temperature) q.set("temperature", temperature);
         if (branch) q.set("branch", branch);
         if (created) q.set("created", created);
+        if (campaign) q.set("campaign", campaign);
+        if (city) q.set("city", city);
+        if (answersParam) q.set("answers", answersParam);
         const s = params.get("search");
         if (s) q.set("search", s);
         return q.toString();
-    }, [params, page, status, source, assignedTo, followUp, temperature, branch, created]);
+    }, [params, page, status, source, assignedTo, followUp, temperature, branch, created, campaign, city, answersParam]);
+
+    // filter choices built from this agency's own leads (only with a custom lead layout)
+    const [facets, setFacets] = useState<{ campaigns: Facet[]; cities: Facet[]; questions: { key: string; values: Facet[] }[] } | null>(null);
+    const loadFacets = useCallback(async () => {
+        if (!leadColumnsSetting) { setFacets(null); return; }
+        const { success, data } = await commonGetAPICalls(`/crm/leads/facets${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`);
+        if (success) setFacets(data);
+    }, [leadColumnsSetting, branch]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => { loadFacets(); }, [loadFacets]);
+    const setAnswer = (key: string, value: string) => {
+        const next = { ...answers };
+        if (value) next[key] = value; else delete next[key];
+        updateParam("answers", Object.keys(next).length ? JSON.stringify(next) : "");
+    };
+    const dataFilterCount = [created, campaign, city].filter(Boolean).length + Object.keys(answers).length;
 
     const hasLeadsRef = useRef(false);
     const loadLeads = useCallback(async () => {
@@ -248,7 +274,7 @@ const LeadInbox = () => {
         return () => clearTimeout(t);
     }, [search]);
 
-    const refresh = () => { loadLeads(); loadSummary(); setBoardRefresh((n) => n + 1); };
+    const refresh = () => { loadLeads(); loadSummary(); loadFacets(); setBoardRefresh((n) => n + 1); };
 
     const selectedUuids = useMemo(() => {
         if (selected === "all") return leads.filter((l) => l.status !== "converted").map((l) => l.uuid);
@@ -425,6 +451,45 @@ const LeadInbox = () => {
                 </Select>
             </div>
             </div>
+
+            {leadColumnsSetting && facets && (
+                <div className="flex flex-col gap-2 rounded-xl border border-default-200 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium flex items-center gap-1.5"><SlidersHorizontal size={14} />Filter by lead details</span>
+                        {dataFilterCount > 0 && (
+                            <Button size="sm" variant="light" onPress={() => {
+                                const next = new URLSearchParams(params);
+                                ["created", "campaign", "city", "answers", "page"].forEach((k) => next.delete(k));
+                                setParams(next, { replace: true });
+                            }}>Clear ({dataFilterCount})</Button>
+                        )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
+                        <Select size="sm" label="Date" labelPlacement="outside" placeholder="Any date" selectedKeys={created ? [created] : []} onChange={(e) => updateParam("created", e.target.value)}>
+                            <SelectItem key="today">Today</SelectItem>
+                            <SelectItem key="yesterday">Yesterday</SelectItem>
+                            <SelectItem key="7d">Last 7 days</SelectItem>
+                            <SelectItem key="30d">Last 30 days</SelectItem>
+                        </Select>
+                        {facets.campaigns.length > 0 && (
+                            <Select size="sm" label="Campaign name" labelPlacement="outside" placeholder="All campaigns" selectedKeys={campaign ? [campaign] : []} onChange={(e) => updateParam("campaign", e.target.value)}>
+                                {facets.campaigns.map((f) => <SelectItem key={f.value} textValue={f.label}>{f.label} ({f.n})</SelectItem>)}
+                            </Select>
+                        )}
+                        {facets.cities.length > 0 && (
+                            <Select size="sm" label="City" labelPlacement="outside" placeholder="All cities" selectedKeys={city ? [city] : []} onChange={(e) => updateParam("city", e.target.value)}>
+                                {facets.cities.map((f) => <SelectItem key={f.value} textValue={f.label}>{f.label} ({f.n})</SelectItem>)}
+                            </Select>
+                        )}
+                        {facets.questions.map((q) => (
+                            <Select key={q.key} size="sm" label={q.key} labelPlacement="outside" placeholder="Any" selectedKeys={answers[q.key] ? [answers[q.key]] : []}
+                                onChange={(e) => setAnswer(q.key, e.target.value)} classNames={{ label: "truncate" }}>
+                                {q.values.map((f) => <SelectItem key={f.value} textValue={f.label}>{f.label} ({f.n})</SelectItem>)}
+                            </Select>
+                        ))}
+                    </div>
+                </div>
+            )}
 
             {view === "board" ? <LeadBoard query={query} refreshKey={boardRefresh} onChanged={loadSummary} /> : (<>
             {/* bulk actions */}
