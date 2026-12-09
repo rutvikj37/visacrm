@@ -151,7 +151,7 @@ import {
     Tags,
 } from 'lucide-react';
 import React, { Suspense } from 'react';
-import { Route, Routes, useNavigate, useLocation } from 'react-router-dom';
+import { Navigate, Route, Routes, useNavigate, useLocation } from 'react-router-dom';
 import { PublicRoutes } from '../../routes/AuthRoutes';
 import Footer from '../../components/Footer';
 import WhatsAppFloat from '../../components/WhatsAppFloat';
@@ -160,7 +160,6 @@ import aborlyIcon from "../../assets/logo.png"
 import { publicAsset } from "@/utils/appBase";
 import { useAgencyBrand } from "@/utils/agencyHost";
 import { AgencyFooter, AgencyHeader } from "../public/AgencyChrome";
-const AgencyLanding = React.lazy(() => import("../public/AgencyLanding"));
 const PublicDashboard = () => {
     const [isMenuOpen, setIsMenuOpen] = React.useState(false);
     const navigate = useNavigate();
@@ -212,27 +211,25 @@ const PublicDashboard = () => {
         return location.pathname === item.to;
     };
 
-    // on an agency's own address (<agency>.techxsolutions.io/agency/...) every public page is in the agency's
-    // name: its own home page, and its header/footer around login etc. The TechX CRM look stays on the shared host.
+    // on an agency's own address (<agency>.techxsolutions.io/agency/...) public pages use the agency's
+    // name/header/footer. /agency/ itself goes straight to login (brand home lives on the student portal at /).
+    // The TechX CRM sales page stays on the shared host (crm.techxsolutions.io).
     if (agencyHost) {
         const isHome = location.pathname === "/" || location.pathname === "";
+        if (isHome) return <Navigate to="/login" replace />;
         return (
             <Suspense fallback={<div className="min-h-screen w-full" aria-busy="true" />}>
-                {isHome ? (
-                    <AgencyLanding brand={brand} />
-                ) : (
-                    <div className="flex min-h-screen flex-col bg-white">
-                        <AgencyHeader brand={brand} />
-                        <div className="flex-1">
-                            <Routes>
-                                {PublicRoutes.map((item: any) => (
-                                    <Route key={item.path} path={item.path} element={<item.element />} />
-                                ))}
-                            </Routes>
-                        </div>
-                        <AgencyFooter brand={brand} />
+                <div className="flex min-h-screen flex-col bg-white">
+                    <AgencyHeader brand={brand} />
+                    <div className="flex-1">
+                        <Routes>
+                            {PublicRoutes.map((item: any) => (
+                                <Route key={item.path} path={item.path} element={<item.element />} />
+                            ))}
+                        </Routes>
                     </div>
-                )}
+                    <AgencyFooter brand={brand} />
+                </div>
             </Suspense>
         );
     }
