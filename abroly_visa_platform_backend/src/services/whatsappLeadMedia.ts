@@ -87,6 +87,20 @@ const downloadMedia = async (accessToken: string, mediaId: string) => {
     return { buffer, mime: meta.mime_type || headers["content-type"] || null, size: buffer.length };
 };
 
+/** Prefer bytes already on the message (WhatsApp QR / Baileys); else download via Meta Cloud API. */
+const resolveMediaBytes = async (message: any, accessToken?: string | null) => {
+    const payload = whatsappMediaPayload(message);
+    if (!payload) return null;
+    const part = message?.[String(message.type)];
+    const raw = part?._bytes;
+    if (Buffer.isBuffer(raw)) {
+        if (raw.length > MAX_BYTES) throw new Error("File is too large");
+        return { buffer: raw, mime: payload.mime || part?.mime_type || null, size: raw.length };
+    }
+    if (!accessToken) return null;
+    return downloadMedia(accessToken, payload.mediaId);
+};
+
 const leadFileExists = async (leadId: number, wamid: string) => {
     const found = await CrmLeadFile.findOne({ where: { lead_id: leadId, wamid }, attributes: ["id"] });
     return Boolean(found);
@@ -107,16 +121,16 @@ export const attachWhatsappMediaToLead = async (opts: {
     if (await leadFileExists(opts.leadId, wamid)) return null;
 
     const credentials = waCredentials(opts.integration);
-    const token = credentials?.access_token;
-    if (!token) return null;
+    const token = credentials?.access_token || null;
 
-    let downloaded: { buffer: Buffer; mime: string | null; size: number };
+    let downloaded: { buffer: Buffer; mime: string | null; size: number } | null;
     try {
-        downloaded = await downloadMedia(token, payload.mediaId);
+        downloaded = await resolveMediaBytes(opts.message, token);
     } catch (error) {
         console.error("WhatsApp media download failed", wamid, error);
         return null;
     }
+    if (!downloaded) return null;
 
     const original = payload.filename || (opts.message.type === "image" ? `whatsapp-image${extOf(downloaded.mime)}` : `whatsapp-file${extOf(downloaded.mime)}`);
     const storage = `wa_${safeWamid(wamid)}_${crypto.randomUUID().slice(0, 8)}${extOf(downloaded.mime, original)}`;
@@ -197,11 +211,11 @@ export const stashWhatsappMediaForPending = async (opts: {
     if (list.some((f) => f.wamid === wamid)) return extra;
 
     const credentials = waCredentials(opts.integration);
-    const token = credentials?.access_token;
-    if (!token) return extra;
+    const token = credentials?.access_token || null;
 
     try {
-        const downloaded = await downloadMedia(token, payload.mediaId);
+        const downloaded = await resolveMediaBytes(opts.message, token);
+        if (!downloaded) return extra;
         const original = payload.filename || (opts.message.type === "image" ? `whatsapp-image${extOf(downloaded.mime)}` : `whatsapp-file${extOf(downloaded.mime)}`);
         const storage = `wa_${safeWamid(wamid)}_${crypto.randomUUID().slice(0, 8)}${extOf(downloaded.mime, original)}`;
         const storage_name = await saveFile({

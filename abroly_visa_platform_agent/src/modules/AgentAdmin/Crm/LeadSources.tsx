@@ -11,6 +11,7 @@ import { formatDateTime, timeAgo } from "./crmShared";
 import { FacebookSourceCard, WhatsappSourceCard } from "./MetaSourceCards";
 import { InstagramSourceCard, PushSourceCard } from "./PushSourceCards";
 import SourceBranchCard from "./SourceBranchCard";
+import useModules from "@/hooks/useModules";
 
 const AUTO_ASSIGN_ROLES = new Set(["counsellor", "branch_manager"]);
 const roleLabel = (role?: string) => {
@@ -74,6 +75,8 @@ const LeadSources = () => {
     const navigate = useNavigate();
     const { commonGetAPICalls, commonPostAPICall } = useApiCallUtils();
     const isOwner = useSelector((state: any) => state.login.role_type) === "agent";
+    const { has } = useModules();
+    const qrEnabled = has("whatsapp_qr");
 
     const [integrations, setIntegrations] = useState<any[]>([]);
     const [autoAssign, setAutoAssign] = useState(false);
@@ -434,7 +437,15 @@ const LeadSources = () => {
             <InstagramSourceCard integrations={integrations} hasFacebook={integrations.some((i) => i.type === "facebook")} busy={busy} call={call} onRemove={(i) => { setToDelete(i); deleteConfirm.onOpen(); }} />
             )}
             {isLocked("whatsapp") ? <LockedSource title="WhatsApp Business" /> : (
-            <WhatsappSourceCard integrations={integrations} configured={metaConfig} busy={busy} call={call} onRemove={(i) => { setToDelete(i); deleteConfirm.onOpen(); }} />
+            <WhatsappSourceCard
+                integrations={integrations}
+                configured={metaConfig}
+                busy={busy}
+                call={call}
+                qrEnabled={qrEnabled}
+                onReload={load}
+                onRemove={(i) => { setToDelete(i); deleteConfirm.onOpen(); }}
+            />
             )}
             {(["google", "justdial", "sulekha"] as const).map((t) => isLocked(t)
                 ? <LockedSource key={t} title={t === "google" ? "Google Ads lead forms" : t === "justdial" ? "Justdial" : "Sulekha"} />

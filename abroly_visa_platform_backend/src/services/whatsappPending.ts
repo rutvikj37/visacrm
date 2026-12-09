@@ -252,7 +252,7 @@ export const dismissPendingWhatsapp = async (agencyUuid: string, pendingUuid: st
 
 export const setWhatsappAutoCreate = async (agencyUuid: string, integrationUuid: string, autoCreate: boolean) => {
     const row: any = await LeadIntegration.findOne({
-        where: { uuid: integrationUuid, agency_uuid: agencyUuid, type: "whatsapp" },
+        where: { uuid: integrationUuid, agency_uuid: agencyUuid, type: ["whatsapp", "whatsapp_qr"] },
     });
     if (!row) return { ok: false as const, message: "WhatsApp number not found" };
     // new object + boolean so Sequelize/MySQL JSON always persists the flag (no silent no-op)

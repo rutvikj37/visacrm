@@ -9,10 +9,11 @@ import { jsonGetter } from '../helpers/json';
  * - facebook:  a Facebook Page (Lead Ads), page token in `credentials`
  * - instagram: an Instagram business account linked to a connected Page (DMs), external_id = IG account id
  * - whatsapp:  WhatsApp Cloud API number
+ * - whatsapp_qr: WhatsApp number linked by scanning a QR code (receive only, see services/whatsappQr), external_id = its phone digits
  * - google:    Google Ads lead form webhook; `credentials.google_key` must match the key Google sends
  * - justdial / sulekha: push webhooks identified by `public_key`
  */
-export const LEAD_INTEGRATION_TYPES = ["website", "indiamart", "facebook", "whatsapp", "google", "instagram", "justdial", "sulekha"] as const;
+export const LEAD_INTEGRATION_TYPES = ["website", "indiamart", "facebook", "whatsapp", "google", "instagram", "justdial", "sulekha", "whatsapp_qr"] as const;
 export type LeadIntegrationType = typeof LEAD_INTEGRATION_TYPES[number];
 
 const LeadIntegration = sequelize.define('LeadIntegration', {

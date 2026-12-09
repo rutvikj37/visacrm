@@ -414,12 +414,163 @@ export const FacebookSourceCard = ({ integrations, configured, busy, call, onRem
     );
 };
 
-export const WhatsappSourceCard = ({ integrations, busy, call, onRemove }: CardProps) => {
+const WhatsappQrPanel = ({
+    integrations,
+    busy,
+    call,
+    onRemove,
+    onReload,
+}: {
+    integrations: any[];
+    busy: string | null;
+    call: CardProps["call"];
+    onRemove: CardProps["onRemove"];
+    onReload: () => void;
+}) => {
+    const { commonGetAPICalls } = useApiCallUtils();
+    const qrRow = integrations.find((i) => i.type === "whatsapp_qr");
+    const [session, setSession] = useState<any>(qrRow?.qr_session || null);
+    const [qrImage, setQrImage] = useState<string | null>(null);
+    const pollRef = useRef<number | null>(null);
+
+    const applyStatus = (data: any) => {
+        const s = data?.session || null;
+        setSession(s);
+        if (s?.qr_image) setQrImage(s.qr_image);
+        else if (s?.status !== "pairing") setQrImage(null);
+    };
+
+    const refreshStatus = async () => {
+        const r = await commonGetAPICalls("/crm/meta/whatsapp_qr/status");
+        if (r.success) applyStatus(r.data);
+        return r;
+    };
+
+    useEffect(() => {
+        refreshStatus();
+        return () => {
+            if (pollRef.current) window.clearInterval(pollRef.current);
+        };
+    }, []);
+
+    useEffect(() => {
+        const pairing = session?.status === "pairing" || session?.status === "connecting";
+        if (!pairing) {
+            if (pollRef.current) window.clearInterval(pollRef.current);
+            pollRef.current = null;
+            return;
+        }
+        if (pollRef.current) return;
+        pollRef.current = window.setInterval(async () => {
+            const r = await refreshStatus();
+            if (r?.data?.session?.status === "connected") {
+                SuccessToast("WhatsApp connected by QR");
+                onReload();
+            }
+        }, 2500);
+        return () => {
+            if (pollRef.current) window.clearInterval(pollRef.current);
+            pollRef.current = null;
+        };
+    }, [session?.status]);
+
+    const start = async () => {
+        const r = await call("wa-qr-start", "crm/meta/whatsapp_qr/start", {});
+        if (r.success) {
+            applyStatus(r.data);
+            onReload();
+        }
+    };
+
+    const disconnect = async () => {
+        if (session?.status === "connected" && !window.confirm("Disconnect WhatsApp? The CRM will be removed from Linked devices on your phone. Leads and documents already saved are kept.")) return;
+        const r = await call("wa-qr-disc", "crm/meta/whatsapp_qr/disconnect", { wipe: true });
+        if (r.success) {
+            setQrImage(null);
+            setSession((s: any) => ({ ...(s || {}), status: "logged_out", phone: null }));
+            window.setTimeout(() => { refreshStatus(); onReload(); }, 4000);
+        }
+    };
+
+    const status = session?.status || (qrRow ? "idle" : null);
+    const connected = status === "connected";
+    const raw = qrRow?.settings?.auto_create_leads;
+    const autoCreate = !(raw === false || raw === "false" || raw === 0 || raw === "0");
+
+    return (
+        <div className="rounded-xl border border-default-200 p-3 flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+                <div className="font-medium flex-1">Scan QR code (no Meta token)</div>
+                {status && (
+                    <Chip size="sm" color={connected ? "success" : status === "pairing" ? "warning" : "default"} variant="flat">
+                        {connected ? "Connected" : status === "pairing" ? "Scan QR" : status === "connecting" ? "Connecting…" : status === "logged_out" ? "Logged out" : "Off"}
+                    </Chip>
+                )}
+            </div>
+            <p className="text-xs text-default-500">
+                Open WhatsApp on your phone → <b>Linked devices</b> → <b>Link a device</b> and scan this code.
+                Client documents and photos are saved on the matching lead automatically (and in their application once converted). <b>Receive only</b> — reply from your phone.
+                Open WhatsApp on that phone at least once every 14 days, or WhatsApp unlinks the CRM.
+            </p>
+            {connected && (
+                <div className="text-sm text-default-700">
+                    Linked number: <b>{session?.phone || qrRow?.name || "WhatsApp"}</b>
+                    {session?.profile_name ? ` (${session.profile_name})` : ""}
+                </div>
+            )}
+            {qrRow && (
+                <>
+                    <Stats i={qrRow} />
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-default-50 px-2 py-1.5">
+                        <div className="min-w-0 flex-1 text-xs text-default-600">
+                            <b>Auto-create leads</b>
+                            {" — "}
+                            {autoCreate ? "ON: every new chat becomes a lead" : "OFF: new chats stay in WhatsApp inbox until you Add as lead"}
+                        </div>
+                        <Switch
+                            size="sm"
+                            isSelected={autoCreate}
+                            isDisabled={busy === `mode-${qrRow.uuid}`}
+                            onValueChange={(on) => call(`mode-${qrRow.uuid}`, `crm/integrations/${qrRow.uuid}/whatsapp_mode`, { auto_create_leads: on })}
+                            aria-label="Auto-create leads"
+                        />
+                    </div>
+                </>
+            )}
+            {(session?.last_error || qrRow?.last_error) && (
+                <div className="text-sm bg-danger-50 text-danger rounded-lg p-2 break-words">
+                    Last problem: {session?.last_error || qrRow?.last_error}
+                </div>
+            )}
+            {status === "pairing" && qrImage && (
+                <div className="flex flex-col sm:flex-row items-center gap-3">
+                    <img src={qrImage} alt="WhatsApp QR code" className="w-[180px] h-[180px] rounded-lg border border-default-200 bg-white" />
+                    <div className="text-xs text-default-500">QR refreshes automatically. Keep this page open until it says Connected.</div>
+                </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+                {!connected && (
+                    <Button size="sm" color="primary" variant="flat" isLoading={busy === "wa-qr-start"} onPress={start}>
+                        {status === "pairing" ? "Refresh QR" : "Show QR code"}
+                    </Button>
+                )}
+                {qrRow && status && !["idle", "logged_out"].includes(status) && (
+                    <Button size="sm" variant="flat" color="danger" startContent={<Trash2 size={14} />} isLoading={busy === "wa-qr-disc"} onPress={disconnect}>
+                        {connected ? "Disconnect" : "Cancel"}
+                    </Button>
+                )}
+            </div>
+        </div>
+    );
+};
+
+export const WhatsappSourceCard = ({ integrations, busy, call, onRemove, qrEnabled, onReload }: CardProps & { qrEnabled?: boolean; onReload?: () => void }) => {
     // an agency can connect more than one WhatsApp number (e.g. sales and operations); replies go from the number the client wrote to
     const allNumbers = integrations.filter((i) => i.type === "whatsapp");
     const wa = allNumbers[0];
     const [showForm, setShowForm] = useState(false);
     const [addMode, setAddMode] = useState(false);
+    const [tab, setTab] = useState<"qr" | "api">(qrEnabled ? "qr" : "api");
     const [form, setForm] = useState({ phone_number_id: "", waba_id: "", access_token: "", app_secret: "" });
     const set = (k: keyof typeof form) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -433,19 +584,39 @@ export const WhatsappSourceCard = ({ integrations, busy, call, onRemove }: CardP
     };
 
     const formOpen = !wa || showForm;
+    const anyConnected = allNumbers.some((i) => i.status === "active") || integrations.some((i) => i.type === "whatsapp_qr" && i.qr_session?.status === "connected");
 
     return (
         <Card shadow="sm">
             <CardHeader className="flex items-center gap-2 font-semibold">
                 <MessageCircle size={18} /> WhatsApp Business
-                {wa && <Chip size="sm" className="ml-auto" color={wa.status === "active" ? "success" : "default"} variant="flat">{wa.status === "active" ? "Connected" : "Off"}</Chip>}
+                {anyConnected && <Chip size="sm" className="ml-auto" color="success" variant="flat">Connected</Chip>}
             </CardHeader>
             <CardBody className="gap-3 pt-0">
                 <p className="text-sm text-default-500">
                     WhatsApp chats can become leads automatically, or wait in the WhatsApp inbox until your team taps <b>Add as lead</b> (review first).
-                    Messages show on the lead timeline and the team can reply from the CRM.
+                    Messages show on the lead timeline.
                 </p>
 
+                {qrEnabled && (
+                    <div className="flex gap-2">
+                        <Button size="sm" variant={tab === "qr" ? "flat" : "light"} color={tab === "qr" ? "primary" : "default"} onPress={() => setTab("qr")}>Scan QR</Button>
+                        <Button size="sm" variant={tab === "api" ? "flat" : "light"} color={tab === "api" ? "primary" : "default"} onPress={() => setTab("api")}>Meta Cloud API</Button>
+                    </div>
+                )}
+
+                {qrEnabled && tab === "qr" && (
+                    <WhatsappQrPanel
+                        integrations={integrations}
+                        busy={busy}
+                        call={call}
+                        onRemove={onRemove}
+                        onReload={onReload || (() => undefined)}
+                    />
+                )}
+
+                {(!qrEnabled || tab === "api") && (
+                <>
                 {allNumbers.map((wa) => {
                     // switch ON = auto-create; OFF = review-first (must match the label or the setting looks disabled when it is not)
                     const raw = wa.settings?.auto_create_leads;
@@ -521,6 +692,8 @@ export const WhatsappSourceCard = ({ integrations, busy, call, onRemove }: CardP
                             {wa && <Button variant="light" onPress={() => { setShowForm(false); setAddMode(false); }}>Cancel</Button>}
                         </div>
                     </div>
+                )}
+                </>
                 )}
             </CardBody>
         </Card>

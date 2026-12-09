@@ -88,6 +88,9 @@ import ServiceOrder from "../model/ServiceOrder";
 import ServiceOrderUpdate from "../model/ServiceOrderUpdate";
 import PortalChatMessage from "../model/PortalChatMessage";
 import WhatsappPendingChat from "../model/WhatsappPendingChat";
+import WhatsappQrSession from "../model/WhatsappQrSession";
+import WhatsappQrKey from "../model/WhatsappQrKey";
+import WorkerLease from "../model/WorkerLease";
 import CrmLeadFile from "../model/CrmLeadFile";
 import AgencyTask from "../model/AgencyTask";
 import UniversityApplication from "../model/UniversityApplication";
@@ -189,6 +192,8 @@ class ModelInitializer {
       // SaaS billing
       SaasPlan, SaasSubscription, SaasPayment,
       Notification, MarketingSpend, AgencyBranch, ClientInvoice, ClientPayment, MessageTemplate, PlatformSetting, SaasCoupon, Announcement, AnnouncementDismissal, ActivityLog, AgencyService, ServiceOrder, ServiceOrderUpdate, PortalChatMessage, WhatsappPendingChat, AgencyTask, UniversityApplication, Commission, PlatformErrorLog, PlatformSchedulerHeartbeat,
+      // WhatsApp linked by QR code, and single-worker locks
+      WhatsappQrSession, WhatsappQrKey, WorkerLease,
       // module overrides per agency
       AgencyModule
     ];

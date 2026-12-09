@@ -16,6 +16,7 @@
     "demo:seed:travel": "ts-node src/scripts/seedTravelDemo.ts",
     "demo:seed:travelcrm": "ts-node src/scripts/seedTravelCrmDemo.ts",
     "admin:code": "ts-node src/scripts/adminLoginCode.ts",
+    "whatsapp-qr:enable": "ts-node src/scripts/enableWhatsappQr.ts",
     "files:s3": "node dist/scripts/migrateFilesToS3.js"
   },
   "keywords": [],
@@ -26,8 +27,10 @@
     "@aws-sdk/s3-request-presigner": "^3.1171.0",
     "@socket.io/cluster-adapter": "^0.2.2",
     "@types/joi": "^17.2.3",
+    "@types/qrcode": "^1.5.6",
     "async": "^3.2.6",
     "axios": "^1.7.7",
+    "baileys": "^7.2.0",
     "bcrypt": "^6.0.0",
     "cors": "^2.8.5",
     "country-data": "^0.0.31",
@@ -41,6 +44,7 @@
     "mysql2": "^3.11.0",
     "nodemailer": "^7.0.9",
     "pdfkit": "^0.15.2",
+    "qrcode": "^1.5.4",
     "sequelize": "^6.37.3",
     "socket.io": "^4.8.1",
     "ts-node": "^10.9.2"

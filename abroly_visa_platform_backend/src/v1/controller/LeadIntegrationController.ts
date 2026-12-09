@@ -56,6 +56,8 @@ export const presentIntegration = (req: RequestWithUser, integration: any) => {
         // WhatsApp: verify token for the webhook link, and whether the agency's own app secret is saved
         verify_token: data.type === "whatsapp" ? credentials?.verify_token || null : undefined,
         app_secret_saved: data.type === "whatsapp" ? Boolean(credentials?.app_secret) : undefined,
+        link_method: data.type === "whatsapp_qr" ? "qr" : data.type === "whatsapp" ? "cloud_api" : undefined,
+        receive_only: data.type === "whatsapp_qr" ? true : undefined,
     };
 };
 
@@ -70,7 +72,19 @@ class LeadIntegrationController {
                 where: { agency_uuid: ctx(req).agencyUuid },
                 order: [["createdAt", "ASC"]],
             });
-            return returnHelper(res, 200, true, "Integrations fetched", integrations.map((i) => presentIntegration(req, i)));
+            const presented = await Promise.all(integrations.map(async (i: any) => {
+                const base = presentIntegration(req, i);
+                if (i.dataValues.type !== "whatsapp_qr") return base;
+                try {
+                    const WhatsappQrSession = (await import("../../model/WhatsappQrSession")).default;
+                    const { presentQrSession } = await import("../../services/whatsappQr/connect");
+                    const session: any = await WhatsappQrSession.findOne({ where: { integration_id: i.dataValues.id } });
+                    return { ...base, qr_session: session ? await presentQrSession(session, { includeQrImage: false }) : null };
+                } catch {
+                    return base;
+                }
+            }));
+            return returnHelper(res, 200, true, "Integrations fetched", presented);
         } catch (error) {
             console.error("list integrations failed", error);
             return returnHelper(res, 500, false, "Something went wrong");
@@ -229,7 +243,7 @@ class LeadIntegrationController {
         try {
             if (!ctx(req).isOwner) return returnHelper(res, 200, false, "Only the agency owner can manage integrations");
             const integration: any = await findOwned(req);
-            if (!integration || integration.dataValues.type !== "whatsapp") {
+            if (!integration || !["whatsapp", "whatsapp_qr"].includes(integration.dataValues.type)) {
                 return returnHelper(res, 200, false, "WhatsApp number not found");
             }
             const raw = req.body?.auto_create_leads;
@@ -269,6 +283,10 @@ class LeadIntegrationController {
             if (!ctx(req).isOwner) return returnHelper(res, 200, false, "Only the agency owner can manage integrations");
             const integration: any = await findOwned(req);
             if (!integration) return returnHelper(res, 200, false, "Integration not found");
+            if (integration.dataValues.type === "whatsapp_qr") {
+                const { removeWhatsappQrIntegration } = await import("../../services/whatsappQr/connect");
+                await removeWhatsappQrIntegration(ctx(req).agencyUuid, integration.dataValues.id);
+            }
             await LeadIntegration.destroy({ where: { id: integration.dataValues.id } });
             return returnHelper(res, 200, true, "Integration removed. Leads already received are kept.");
         } catch (error) {

@@ -41,6 +41,8 @@ export const MODULES: ModuleDef[] = [
     { key: "service_requests", label: "Insurance, eSIM, forex requests", group: "common", defaults: all("on"), legacyAddon: true },
     { key: "side_banner", label: "Portal achievement banners", group: "common", defaults: all("on"), legacyAddon: true },
     { key: "event_banners", label: "Event banners", group: "common", defaults: all("on"), legacyAddon: true },
+    // unofficial WhatsApp Web link (QR code): off unless Super Admin turns it on for an agency
+    { key: "whatsapp_qr", label: "WhatsApp by QR code (auto-save client documents)", group: "common", defaults: all("off") },
     { key: "visa", label: "Visa cases, applications, templates", group: "visa", defaults: { visa: "on", travel: "addon", both: "on" } },
     { key: "jobs", label: "Job portal", group: "visa", defaults: { visa: "on", travel: "addon", both: "on" }, legacyAddon: true },
     { key: "language_prep", label: "Language preparation", group: "visa", defaults: { visa: "on", travel: "off", both: "on" }, legacyAddon: true },

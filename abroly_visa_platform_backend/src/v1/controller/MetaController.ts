@@ -277,6 +277,48 @@ class MetaController {
         }
     }
 
+    // POST /crm/meta/whatsapp_qr/start  — show / refresh QR (Linked Devices)
+    async startWhatsappQr(req: RequestWithUser, res: Response) {
+        try {
+            const { agencyUuid, isOwner } = ctx(req);
+            if (!isOwner) return returnHelper(res, 200, false, "Only the agency owner can connect WhatsApp");
+            const { startWhatsappQr } = await import("../../services/whatsappQr/connect");
+            const result = await startWhatsappQr(agencyUuid);
+            return returnHelper(res, 200, result.ok, result.message, result.ok ? result : undefined);
+        } catch (error) {
+            console.error("start whatsapp qr failed", error);
+            return returnHelper(res, 500, false, "Something went wrong");
+        }
+    }
+
+    // GET /crm/meta/whatsapp_qr/status  — poll while pairing / after connect
+    async whatsappQrStatus(req: RequestWithUser, res: Response) {
+        try {
+            const { agencyUuid } = ctx(req);
+            const { whatsappQrStatus } = await import("../../services/whatsappQr/connect");
+            const result = await whatsappQrStatus(agencyUuid);
+            return returnHelper(res, 200, true, "OK", result);
+        } catch (error) {
+            console.error("whatsapp qr status failed", error);
+            return returnHelper(res, 500, false, "Something went wrong");
+        }
+    }
+
+    // POST /crm/meta/whatsapp_qr/disconnect  { wipe?: true }
+    async disconnectWhatsappQr(req: RequestWithUser, res: Response) {
+        try {
+            const { agencyUuid, isOwner } = ctx(req);
+            if (!isOwner) return returnHelper(res, 200, false, "Only the agency owner can disconnect WhatsApp");
+            const { disconnectWhatsappQr, pauseWhatsappQr } = await import("../../services/whatsappQr/connect");
+            const wipe = !(req.body?.wipe === false || req.body?.wipe === "false" || req.body?.wipe === 0);
+            const result = wipe ? await disconnectWhatsappQr(agencyUuid) : await pauseWhatsappQr(agencyUuid);
+            return returnHelper(res, 200, result.ok, result.message);
+        } catch (error) {
+            console.error("disconnect whatsapp qr failed", error);
+            return returnHelper(res, 500, false, "Something went wrong");
+        }
+    }
+
     // POST /crm/leads/:uuid/whatsapp { message }
     async sendWhatsapp(req: RequestWithUser, res: Response) {
         try {

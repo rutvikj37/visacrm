@@ -162,6 +162,14 @@ if (cluster.isPrimary) {
           // CronJobs.cronInit();
           startScheduler();
         }
+
+        // WhatsApp QR (Baileys): every worker tries; a DB lease makes only one keep the sockets
+        try {
+          const { startWhatsappQrRunner } = await import("./services/whatsappQr/runner");
+          startWhatsappQrRunner();
+        } catch (error) {
+          console.warn("WhatsApp QR runner not started", error);
+        }
       });
     } catch (error) {
       console.error(`❌ Worker ${process.pid} failed to start:`, error);

@@ -114,6 +114,9 @@ crmRoutes.route("/meta/facebook/connect_pages").post(validateAgent, MetaControll
 crmRoutes.route("/meta/facebook/:uuid/forms").get(validateAgent, MetaController.facebookForms)
 crmRoutes.route("/meta/facebook/:uuid/forms").post(validateAgent, MetaController.saveFacebookForms)
 crmRoutes.route("/meta/whatsapp").post(validateAgent, MetaController.saveWhatsapp)
+crmRoutes.route("/meta/whatsapp_qr/start").post(validateAgent, MetaController.startWhatsappQr)
+crmRoutes.route("/meta/whatsapp_qr/status").get(validateAgent, MetaController.whatsappQrStatus)
+crmRoutes.route("/meta/whatsapp_qr/disconnect").post(validateAgent, MetaController.disconnectWhatsappQr)
 
 // visa process templates (built-in library + agency's own)
 crmRoutes.route("/visa_templates").get(validateAgent, VisaTemplateController.list)
