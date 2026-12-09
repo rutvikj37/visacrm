@@ -1,5 +1,5 @@
 // Agencies with their own designed home page instead of the shared portal landing.
-// Only the home page ("/") changes; login, FAQs, contact and the student portal stay the same.
+// Only the home page ("/") changes; the login pages and the student portal stay the same.
 // On localhost, open /?landing=getvisa to preview one.
 
 const BRAND_HOSTS: Record<string, string[]> = {
