@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import sequelize from "../config/dbconfig";
+import { Op } from "sequelize";
 import Agent from "../model/Agent";
 import AgencyModule from "../model/AgencyModule";
 import { clearModuleCache } from "../services/modules";
@@ -14,8 +15,9 @@ const run = async () => {
     const subdomain = String(process.argv[2] || "myownholidays").trim().toLowerCase();
     await sequelize.authenticate();
     const agency: any = await Agent.findOne({
-        where: { role: "agent", sudomain: subdomain },
-        attributes: ["id", "uuid", "company_name", "sudomain"],
+        // platform subdomain (myownholidays) or the full address (myownholidays.techxsolutions.io)
+        where: { role: "agent", [Op.or]: [{ sudomain: subdomain }, { domain: subdomain }, { sudomain: subdomain.split(".")[0] }] },
+        attributes: ["id", "uuid", "username", "sudomain", "domain"],
     });
     if (!agency) {
         console.error(`No agency with subdomain "${subdomain}"`);
@@ -35,7 +37,7 @@ const run = async () => {
         });
     }
     clearModuleCache(agency.dataValues.uuid);
-    console.log(`✅ whatsapp_qr enabled for ${agency.dataValues.company_name || subdomain} (${agency.dataValues.uuid})`);
+    console.log(`✅ whatsapp_qr enabled for ${agency.dataValues.username || subdomain} (${agency.dataValues.uuid})`);
     await sequelize.close();
 };
 
