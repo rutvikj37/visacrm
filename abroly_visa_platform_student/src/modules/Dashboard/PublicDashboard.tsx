@@ -2,13 +2,19 @@ import { Button, Link, Navbar, NavbarBrand, NavbarContent, NavbarItem, NavbarMen
 import { motion } from 'framer-motion';
 import { HiHome, HiPhone, HiOutlineMenuAlt4 } from 'react-icons/hi';
 import ThemeToggle from '../../components/ThemeToggle';
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { PublicRoutes } from '@/routes/AuthRoutes';
 import Footer from '@/components/Footer';
 import { GraduationCap, LogIn, MessageCircleQuestion } from 'lucide-react';
 import { getAppName, isPortalEnabled } from '@/utils/config'
 import { AgencyLogo } from '@/components/AgencyBrand'
+import { getBrandLanding } from '@/modules/public/brand/brandLanding'
+
+// agencies with their own designed home page (see brandLanding.ts)
+const BRAND_LANDINGS: Record<string, React.LazyExoticComponent<() => JSX.Element>> = {
+    getvisa: lazy(() => import('@/modules/public/brand/GetVisaLanding')),
+};
 
 const PublicDashboard = () => {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -45,6 +51,15 @@ const PublicDashboard = () => {
             icon: <HiPhone className="text-xl" />
         },
     ];
+
+    const BrandLanding = portalOn && location.pathname === '/' ? BRAND_LANDINGS[getBrandLanding() || ''] : undefined;
+    if (BrandLanding) {
+        return (
+            <Suspense fallback={<div className="min-h-screen w-full bg-white" aria-busy="true" />}>
+                <BrandLanding />
+            </Suspense>
+        );
+    }
 
     return (
         <div className="min-h-screen flex flex-col">
