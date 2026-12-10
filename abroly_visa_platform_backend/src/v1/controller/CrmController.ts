@@ -133,71 +133,118 @@ const moveLeadToBranch = async (agencyUuid: string, lead: any, branchId: number 
     return `Lead moved to ${toName}`;
 };
 
+/** Most leads one "assign all matching" may change at once. */
+const BULK_ASSIGN_MAX = 5000;
+
+/**
+ * Bulk assignment, done the way a single assign is: the lead follows the person to their branch, each lead
+ * gets an activity entry naming the new owner, and each person gets one summary notification (not one per lead).
+ */
+const applyBulkAssignment = async (agencyUuid: string, userId: number, changes: { lead: any; to: number | null }[]) => {
+    const groups = new Map<number | null, any[]>();
+    changes.forEach(({ lead, to }) => groups.set(to, [...(groups.get(to) || []), lead]));
+    const people: any[] = await Agent.findAll({ where: { id: [...groups.keys()].filter(Boolean) as number[] }, attributes: ["id", "username"] });
+    const nameOf = (id: number | null) => people.find((p) => p.dataValues.id === id)?.dataValues?.username || "team member";
+    const now = new Date();
+    for (const [to, leads] of groups) {
+        const newBranch = await branchOfAgent(to);
+        await CrmLead.update(
+            { assigned_to: to, last_activity_at: now, ...(newBranch && { branch_id: newBranch }) },
+            { where: { id: leads.map((l) => l.dataValues.id) } },
+        );
+        await CrmLeadActivity.bulkCreate(leads.map((l) => ({
+            lead_id: l.dataValues.id, agency_uuid: agencyUuid, type: "assignment",
+            message: to ? `Assigned to ${nameOf(to)} (bulk)` : "Unassigned (bulk)",
+            created_by: userId, meta: { from: l.dataValues.assigned_to || null, to, bulk: true },
+        })));
+        if (to) {
+            const one = leads.length === 1 ? leads[0].dataValues : null;
+            notifyLater({
+                agencyUuid, recipientIds: [to], type: "lead_assigned", skipUserId: userId,
+                title: one ? `Lead assigned to you: ${one.name || one.phone_number || "lead"}` : `${leads.length} leads assigned to you`,
+                body: one ? null : leads.slice(0, 5).map((l) => l.dataValues.name || "unnamed").join(", ") + (leads.length > 5 ? ` and ${leads.length - 5} more` : ""),
+                link: one ? `/crm/leads/${one.uuid}` : "/crm/leads?assigned_to=me", email: true,
+            });
+        }
+    }
+};
+
+/**
+ * Lead Inbox filters as a where-clause, from the list's query string (or the same keys sent in a body,
+ * e.g. bulk actions on "all leads matching these filters"). Always limited to what this person may see.
+ */
+const leadListWhere = (req: RequestWithUser, q: Record<string, any>) => {
+    const { userId, isManager } = ctx(req);
+    const { status, source, assigned_to, search, follow_up, tag, created } = Object.fromEntries(
+        ["status", "source", "assigned_to", "search", "follow_up", "tag", "created"].map((k) => [k, q[k] == null ? "" : String(q[k])]),
+    ) as Record<string, string>;
+
+    const where: any = { ...scopeWhere(req), ...branchFilter(req, "branch_id", q.branch) };
+    if (status === "open") where.status = { [Op.notIn]: CLOSED_STATUSES };
+    else if (status && (CRM_LEAD_STATUSES as readonly string[]).includes(status)) where.status = status;
+    if (source && (CRM_LEAD_SOURCES as readonly string[]).includes(source)) where.source = source;
+    const temperature = String(q.temperature || "");
+    if (temperature === "hot") where.score = { [Op.gte]: HOT_SCORE };
+    else if (temperature === "warm") where.score = { [Op.gte]: WARM_SCORE, [Op.lt]: HOT_SCORE };
+    else if (temperature === "cold") where.score = { [Op.lt]: WARM_SCORE };
+
+    if (assigned_to === "me") where.assigned_to = userId;
+    else if (isManager && assigned_to) {
+        if (assigned_to === "unassigned") where.assigned_to = null;
+        else if (!isNaN(Number(assigned_to))) where.assigned_to = Number(assigned_to);
+    }
+
+    if (follow_up === "today") where.next_follow_up_at = { [Op.between]: [startOfToday(), endOfToday()] };
+    else if (follow_up === "overdue") where.next_follow_up_at = { [Op.lt]: startOfToday() };
+    else if (follow_up === "upcoming") where.next_follow_up_at = { [Op.gt]: endOfToday() };
+    if (follow_up && !where.status) where.status = { [Op.notIn]: CLOSED_STATUSES };
+    if (created === "today") where.createdAt = { [Op.between]: [startOfToday(), endOfToday()] };
+    else if (created && IST_RANGES[created]) where.createdAt = IST_RANGES[created]();
+
+    // data filters (Lead Inbox filter row): campaign, city and form answers kept in extra
+    const campaign = String(q.campaign || "").trim();
+    if (campaign) where.campaign = campaign.slice(0, 255);
+    const city = String(q.city || "").trim();
+    if (city) where.city = { [Op.like]: city.slice(0, 120).replace(/[%_\\]/g, "") };
+    const answers = parseAnswerFilters(q.answers);
+    if (answers.length) {
+        where[Op.and] = [
+            ...(where[Op.and] || []),
+            ...answers.map(({ key, value }) => Sequelize.where(
+                // the answer as ", a, b, " so one choice of a multi-choice answer matches exactly
+                Sequelize.fn("CONCAT", ", ", Sequelize.fn("LOWER", Sequelize.fn("JSON_UNQUOTE",
+                    Sequelize.fn("JSON_EXTRACT", Sequelize.col("CrmLead.extra"), jsonKeyPath(key)))), ", "),
+                { [Op.like]: `%, ${value.toLowerCase().replace(/[%_\\]/g, "")}, %` },
+            )),
+        ];
+    }
+
+    if (search && search.trim()) {
+        where[Op.or] = leadSearchOr(search);
+    }
+    if (tag && tag.trim()) {
+        // compare on the raw text of the JSON column (works on MySQL and MariaDB)
+        const safeTag = tag.trim().slice(0, 40).replace(/["%_\\]/g, "");
+        where[Op.and] = [
+            ...(where[Op.and] || []),
+            Sequelize.where(Sequelize.cast(Sequelize.col("CrmLead.tags"), "CHAR"), { [Op.like]: `%"${safeTag}"%` }),
+        ];
+    }
+    return where;
+};
+
 class CrmController {
     // GET /crm/leads
     async listLeads(req: RequestWithUser, res: Response) {
         try {
-            const { userId } = ctx(req);
             const page = Math.max(parseInt(req.query.page as string) || 1, 1);
             // the board view loads more leads at once
             const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 20, 1), req.query.board === "1" ? 300 : 100);
-            const { status, source, assigned_to, search, follow_up, tag, created } = req.query as Record<string, string>;
-
-            const where: any = { ...scopeWhere(req), ...branchFilter(req) };
-            if (status === "open") where.status = { [Op.notIn]: CLOSED_STATUSES };
-            else if (status && (CRM_LEAD_STATUSES as readonly string[]).includes(status)) where.status = status;
-            if (source && (CRM_LEAD_SOURCES as readonly string[]).includes(source)) where.source = source;
-            const temperature = String(req.query.temperature || "");
-            if (temperature === "hot") where.score = { [Op.gte]: HOT_SCORE };
-            else if (temperature === "warm") where.score = { [Op.gte]: WARM_SCORE, [Op.lt]: HOT_SCORE };
-            else if (temperature === "cold") where.score = { [Op.lt]: WARM_SCORE };
-
-            if (assigned_to === "me") where.assigned_to = userId;
-            else if (ctx(req).isManager && assigned_to) {
-                if (assigned_to === "unassigned") where.assigned_to = null;
-                else if (!isNaN(Number(assigned_to))) where.assigned_to = Number(assigned_to);
-            }
-
-            if (follow_up === "today") where.next_follow_up_at = { [Op.between]: [startOfToday(), endOfToday()] };
-            else if (follow_up === "overdue") where.next_follow_up_at = { [Op.lt]: startOfToday() };
-            else if (follow_up === "upcoming") where.next_follow_up_at = { [Op.gt]: endOfToday() };
-            if (follow_up && !where.status) where.status = { [Op.notIn]: CLOSED_STATUSES };
-            if (created === "today") where.createdAt = { [Op.between]: [startOfToday(), endOfToday()] };
-            else if (created && IST_RANGES[created]) where.createdAt = IST_RANGES[created]();
-
-            // data filters (Lead Inbox filter row): campaign, city and form answers kept in extra
-            const campaign = String(req.query.campaign || "").trim();
-            if (campaign) where.campaign = campaign.slice(0, 255);
-            const city = String(req.query.city || "").trim();
-            if (city) where.city = { [Op.like]: city.slice(0, 120).replace(/[%_\\]/g, "") };
-            const answers = parseAnswerFilters(req.query.answers);
-            if (answers.length) {
-                where[Op.and] = [
-                    ...(where[Op.and] || []),
-                    ...answers.map(({ key, value }) => Sequelize.where(
-                        // the answer as ", a, b, " so one choice of a multi-choice answer matches exactly
-                        Sequelize.fn("CONCAT", ", ", Sequelize.fn("LOWER", Sequelize.fn("JSON_UNQUOTE",
-                            Sequelize.fn("JSON_EXTRACT", Sequelize.col("CrmLead.extra"), jsonKeyPath(key)))), ", "),
-                        { [Op.like]: `%, ${value.toLowerCase().replace(/[%_\\]/g, "")}, %` },
-                    )),
-                ];
-            }
-
-            if (search && search.trim()) {
-                where[Op.or] = leadSearchOr(search);
-            }
-            if (tag && tag.trim()) {
-                // compare on the raw text of the JSON column (works on MySQL and MariaDB)
-                const safeTag = tag.trim().slice(0, 40).replace(/["%_\\]/g, "");
-                where[Op.and] = [
-                    ...(where[Op.and] || []),
-                    Sequelize.where(Sequelize.cast(Sequelize.col("CrmLead.tags"), "CHAR"), { [Op.like]: `%"${safeTag}"%` }),
-                ];
-            }
+            const where = leadListWhere(req, req.query);
 
             const order: any = req.query.sort === "score"
                 ? [["score", "DESC"], ["last_activity_at", "DESC"]]
-                : follow_up
+                : req.query.follow_up
                 ? [["next_follow_up_at", "ASC"]]
                 : [["last_activity_at", "DESC"], ["createdAt", "DESC"]];
 
@@ -726,41 +773,73 @@ class CrmController {
         }
     }
 
-    // POST /crm/leads/bulk  { uuids: [], action: "assign" | "status" | "branch" | "tag_add" | "tag_remove" | "delete", value }
+    // POST /crm/leads/bulk  { uuids: [], action: "assign" | "assign_split" | "status" | "branch" | "tag_add" | "tag_remove" | "delete", value }
+    //   assignment can also target every lead matching the inbox filters: { all_matching: true, filters: {...list query} }
+    //   dry_run: true (assignment only) answers how many leads would change, without changing anything
     async bulkAction(req: RequestWithUser, res: Response) {
         try {
             const { agencyUuid, userId, isOwner } = ctx(req);
-            const { uuids, action, value } = req.body || {};
-            if (!Array.isArray(uuids) || !uuids.length || uuids.length > 500) return returnHelper(res, 200, false, "Select between 1 and 500 leads");
+            const { uuids, action, value, filters, all_matching, dry_run } = req.body || {};
+            const isAssign = action === "assign" || action === "assign_split";
+            const byFilter = all_matching === true && Boolean(filters) && typeof filters === "object" && !Array.isArray(filters);
+            if (byFilter && !isAssign) return returnHelper(res, 200, false, "Only assignment can be applied to all matching leads");
+            if (dry_run && !isAssign) return returnHelper(res, 200, false, "A preview is only available for assignment");
+            if (!byFilter && (!Array.isArray(uuids) || !uuids.length || uuids.length > 500)) return returnHelper(res, 200, false, "Select between 1 and 500 leads");
             if (!accessOf(req).isManager) return returnHelper(res, 200, false, "Only the owner or a branch manager can use bulk actions");
             if (action === "delete" && !isOwner) return returnHelper(res, 200, false, "Only the agency owner can delete leads");
 
             const needTags = action === "tag_add" || action === "tag_remove";
+            const where: any = byFilter ? leadListWhere(req, filters) : { ...scopeWhere(req), uuid: uuids.map(String) };
+            // converted leads belong to their visa case now (Op.and so a status filter is kept)
+            where[Op.and] = [...(where[Op.and] || []), { status: { [Op.ne]: "converted" } }];
             const leads: any[] = await CrmLead.findAll({
-                where: { ...scopeWhere(req), uuid: uuids, status: { [Op.ne]: "converted" } },
+                where,
                 attributes: needTags
                     ? ["id", "uuid", "name", "status", "assigned_to", "branch_id", "tags"]
-                    : ["id", "uuid", "name", "status", "assigned_to", "branch_id"],
+                    : ["id", "uuid", "name", "phone_number", "status", "assigned_to", "branch_id"],
+                order: [["id", "ASC"]],
+                ...(byFilter && { limit: BULK_ASSIGN_MAX + 1 }),
             });
             if (!leads.length) return returnHelper(res, 200, false, "No leads found");
+            if (leads.length > BULK_ASSIGN_MAX) {
+                return returnHelper(res, 200, false, `More than ${BULK_ASSIGN_MAX} leads match these filters. Narrow the filters and assign them in parts.`);
+            }
             const ids = leads.map((l) => l.dataValues.id);
 
-            if (action === "assign") {
-                const agentId = value ? Number(value) : null;
-                if (agentId && (!(await isAgencyMember(agencyUuid, agentId)) || !canAssignTo(req, agentId))) return returnHelper(res, 200, false, "Team member not found");
-                const newBranch = await branchOfAgent(agentId);
-                await CrmLead.update({ assigned_to: agentId, last_activity_at: new Date(), ...(newBranch && { branch_id: newBranch }) }, { where: { id: ids } });
-                if (agentId) {
-                    notifyLater({
-                        agencyUuid, recipientIds: [agentId], type: "lead_assigned", skipUserId: userId,
-                        title: `${ids.length} lead(s) assigned to you`, link: "/crm/leads", email: true,
-                    });
+            if (isAssign) {
+                let targets: (number | null)[];
+                if (action === "assign") targets = [value ? Number(value) : null];
+                else {
+                    targets = Array.isArray(value) ? [...new Set(value.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))] as number[] : [];
+                    if (targets.length < 2 || targets.length > 50) return returnHelper(res, 200, false, "Pick at least two team members to split the leads between");
                 }
-                await CrmLeadActivity.bulkCreate(ids.map((id) => ({
-                    lead_id: id, agency_uuid: agencyUuid, type: "assignment",
-                    message: agentId ? "Assigned (bulk)" : "Unassigned (bulk)", created_by: userId, meta: { to: agentId },
-                })));
-            } else if (action === "status") {
+                for (const t of targets) {
+                    if (t && (!(await isAgencyMember(agencyUuid, t)) || !canAssignTo(req, t))) return returnHelper(res, 200, false, "Team member not found");
+                }
+                // round-robin in lead order (one target = everyone to that person); leads already with their person stay as they are
+                const changes = leads
+                    .map((lead, i) => ({ lead, to: targets[i % targets.length] }))
+                    .filter(({ lead, to }) => (lead.dataValues.assigned_to || null) !== to);
+                if (dry_run) {
+                    const perMember: Record<string, number> = {};
+                    changes.forEach(({ to }) => { perMember[String(to ?? "none")] = (perMember[String(to ?? "none")] || 0) + 1; });
+                    return returnHelper(res, 200, true, "Preview", { matched: leads.length, changes: changes.length, unchanged: leads.length - changes.length, per_member: perMember });
+                }
+                if (!changes.length) return returnHelper(res, 200, false, action === "assign" && !targets[0] ? "These leads are already unassigned" : "These leads are already with this team member");
+                await applyBulkAssignment(agencyUuid, userId, changes);
+                const names = changes.slice(0, 5).map((c) => c.lead.dataValues.name || "unnamed").join(", ") + (changes.length > 5 ? ` and ${changes.length - 5} more` : "");
+                audit(req, {
+                    entity: "lead", action: `bulk_${action}`,
+                    summary: `${action === "assign_split" ? `Split between ${targets.length} team members` : targets[0] ? "Reassigned" : "Unassigned"} ${changes.length} lead(s)${byFilter ? " (all matching filters)" : ""}: ${names}`,
+                    meta: { ids: changes.slice(0, 500).map((c) => c.lead.dataValues.id), value: value ?? null, all_matching: byFilter },
+                });
+                return returnHelper(res, 200, true, `${changes.length} lead(s) assigned`, {
+                    changed: changes.length,
+                    // so the inbox can offer "Undo" even for leads it never loaded
+                    previous: changes.map((c) => ({ uuid: c.lead.dataValues.uuid, assigned_to: c.lead.dataValues.assigned_to || null })),
+                });
+            }
+            if (action === "status") {
                 if (!(CRM_LEAD_STATUSES as readonly string[]).includes(value) || ["converted", "lost"].includes(value)) {
                     return returnHelper(res, 200, false, "This status can not be set in bulk");
                 }

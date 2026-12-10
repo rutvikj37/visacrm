@@ -73,9 +73,9 @@ export const pickBranchAssignee = async (agencyUuid: string, branchId: number): 
  * ?branch= filter for people who see the whole agency (owner, accounts, managers without a branch).
  * "none" = work that is in no branch. People limited to a branch are already scoped, so it is ignored for them.
  */
-export const branchFilter = (req: RequestWithUser, column = "branch_id"): Record<string, any> => {
+export const branchFilter = (req: RequestWithUser, column = "branch_id", value: any = req.query.branch): Record<string, any> => {
     const a = accessOf(req);
-    const raw = String(req.query.branch || "").trim();
+    const raw = String(value || "").trim();
     if (!raw || !(a.isOwner || a.seesAll || a.teamRole === "accounts")) return {};
     if (raw === "none") return { [column]: null };
     const id = Number(raw);

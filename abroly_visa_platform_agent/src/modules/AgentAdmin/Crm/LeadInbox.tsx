@@ -22,6 +22,7 @@ import LeadFormModal from "./LeadFormModal";
 import ImportLeadsModal from "./ImportLeadsModal";
 import ConvertLeadModal from "./ConvertLeadModal";
 import LeadBoard from "./LeadBoard";
+import BulkAssignModal, { BulkTarget } from "./BulkAssignModal";
 import {
     LEAD_SOURCES, LEAD_STATUSES, SELECTABLE_STATUSES, STATUS_MENU_STATUSES, followUpState, formatDateTime, formatPhone,
     sourceLabel, statusMeta, temperatureMeta, timeAgo, whatsappLink, leadColumnValue, useLeadColumns, LeadColumn, expandLeadColumns,
@@ -132,6 +133,10 @@ const LeadInbox = () => {
     const [selected, setSelected] = useState<Selection>(new Set());
     const [bulkBusy, setBulkBusy] = useState(false);
     const [bulkTags, setBulkTags] = useState("");
+    // "select all N leads matching these filters", not just the page (assignment only)
+    const [allMatching, setAllMatching] = useState(false);
+    const assignModal = useDisclosure();
+    const onSelectionChange = (keys: Selection) => { setSelected(keys); if (keys !== "all") setAllMatching(false); };
     const [showFilters, setShowFilters] = useState(false);
     // side panel: the lead opened from the table (larger screens)
     const [panelUuid, setPanelUuid] = useState<string | null>(null);
@@ -286,6 +291,7 @@ const LeadInbox = () => {
         }
         setLoading(false);
         setSelected(new Set());
+        setAllMatching(false);
     }, [query]);
 
     const loadSummary = useCallback(async () => {
@@ -357,6 +363,37 @@ const LeadInbox = () => {
         const tags = bulkTags.split(",").map((t) => t.trim()).filter(Boolean);
         if (!tags.length) return;
         runBulk(action, tags);
+    };
+
+    // the leads the inbox filters match, as the list endpoint takes them (without paging)
+    const filterParams = useMemo(() => {
+        const q = Object.fromEntries(new URLSearchParams(query));
+        delete q.page; delete q.limit;
+        return q;
+    }, [query]);
+    const selectableOnPage = leads.filter((l) => l.status !== "converted").length;
+    const pageFullySelected = selectableOnPage > 0 && selectedUuids.length >= selectableOnPage;
+    const canSelectAllMatching = isManager && pageFullySelected && Number(pagination.totalItems || 0) > leads.length;
+    const bulkCount = allMatching ? Number(pagination.totalItems || 0) : selectedUuids.length;
+    const bulkTarget: BulkTarget = allMatching ? { all_matching: true, filters: filterParams } : { uuids: selectedUuids };
+
+    /** Assign the selection (one person or split evenly); the server says what changed so "Undo" works even for unloaded leads. */
+    const runBulkAssign = async (action: "assign" | "assign_split", value: number | null | number[]) => {
+        setBulkBusy(true);
+        const { success, data } = await commonPostAPICall({ ...bulkTarget, action, value }, "crm/leads/bulk");
+        setBulkBusy(false);
+        if (!success) return false;
+        refresh();
+        const previous: { uuid: string; assigned_to: number | null }[] = data?.previous || [];
+        undoToast(`${data?.changed ?? previous.length} lead(s) assigned`, async () => {
+            const groups = new Map<number | null, string[]>();
+            previous.forEach((p) => groups.set(p.assigned_to, [...(groups.get(p.assigned_to) || []), p.uuid]));
+            for (const [to, list] of groups) {
+                for (let i = 0; i < list.length; i += 500) await commonPostAPICall({ uuids: list.slice(i, i + 500), action: "assign", value: to }, "crm/leads/bulk");
+            }
+            refresh();
+        });
+        return true;
     };
 
     const openCount = summary
@@ -533,13 +570,24 @@ const LeadInbox = () => {
             {isManager && selectedUuids.length > 0 && (
                 <Card shadow="sm" className="bg-primary-50">
                     <CardBody className="flex flex-col gap-2 p-3">
+                        {(canSelectAllMatching || allMatching) && (
+                            <div className="text-sm text-center sm:text-left">
+                                {allMatching ? (<>
+                                    All <b>{bulkCount}</b> leads matching these filters are selected.{" "}
+                                    <button type="button" className="text-primary font-medium hover:underline" onClick={() => setAllMatching(false)}>Only this page</button>
+                                </>) : (<>
+                                    All {selectedUuids.length} leads on this page are selected.{" "}
+                                    <button type="button" className="text-primary font-medium hover:underline" onClick={() => { setSelected("all"); setAllMatching(true); }}>
+                                        Select all {pagination.totalItems} leads matching these filters
+                                    </button>
+                                </>)}
+                            </div>
+                        )}
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                            <span className="text-sm font-medium">{selectedUuids.length} selected</span>
+                            <span className="text-sm font-medium">{bulkCount} selected</span>
                             <div className="flex flex-wrap gap-2 sm:ml-auto">
-                                <Select aria-label="Assign selected" size="sm" placeholder="Assign to..." className="w-44" isDisabled={bulkBusy}
-                                    onChange={(e) => e.target.value && runBulk("assign", e.target.value === "none" ? null : Number(e.target.value))}>
-                                    {[<SelectItem key="none">Unassign</SelectItem>, ...team.map((m) => <SelectItem key={String(m.id)}>{m.username || `#${m.id}`}</SelectItem>)]}
-                                </Select>
+                                <Button size="sm" color="primary" variant="flat" startContent={<UserPlus size={14} />} isDisabled={bulkBusy} onPress={assignModal.onOpen}>Assign...</Button>
+                                {allMatching ? <span className="text-xs text-default-500 self-center">Other bulk actions work on one page at a time.</span> : <>
                                 <Select aria-label="Set status" size="sm" placeholder="Set status..." className="w-40" isDisabled={bulkBusy}
                                     onChange={(e) => e.target.value && runBulk("status", e.target.value)}>
                                     {SELECTABLE_STATUSES.filter((s) => s.key !== "lost").map((s) => <SelectItem key={s.key}>{s.label}</SelectItem>)}
@@ -551,9 +599,10 @@ const LeadInbox = () => {
                                     </Select>
                                 )}
                                 <Button size="sm" color="danger" variant="flat" isDisabled={bulkBusy} onPress={() => runBulk("delete")}>Delete</Button>
+                                </>}
                             </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        {!allMatching && <div className="flex flex-wrap items-center gap-2">
                             <Input
                                 aria-label="Bulk tags"
                                 size="sm"
@@ -565,7 +614,7 @@ const LeadInbox = () => {
                             />
                             <Button size="sm" variant="flat" isDisabled={bulkBusy || !bulkTags.trim()} onPress={() => runBulkTags("tag_add")}>Add tags</Button>
                             <Button size="sm" variant="flat" isDisabled={bulkBusy || !bulkTags.trim()} onPress={() => runBulkTags("tag_remove")}>Remove tags</Button>
-                        </div>
+                        </div>}
                     </CardBody>
                 </Card>
             )}
@@ -575,11 +624,11 @@ const LeadInbox = () => {
                 {loading && !leads.length ? <CardListSkeleton /> : !leads.length ? <InboxEmpty /> : <LeadCards
                     leads={leads} loading={false} selectable={isManager}
                     selected={selected === "all" ? new Set(leads.map((l) => l.uuid)) : new Set(Array.from(selected as Set<any>).map(String))}
-                    onToggle={(uuid) => setSelected((prev) => {
+                    onToggle={(uuid) => { setAllMatching(false); setSelected((prev) => {
                         const next = new Set(prev === "all" ? leads.map((l) => l.uuid) : Array.from(prev as Set<any>).map(String));
                         if (next.has(uuid)) next.delete(uuid); else next.add(uuid);
                         return next;
-                    })}
+                    }); }}
                     branchLabel={(id) => (branches.length && id ? branchName(branches, id) : null)}
                     columns={leadColumnsSetting}
                 />}
@@ -594,7 +643,7 @@ const LeadInbox = () => {
                         removeWrapper
                         selectionMode={isManager ? "multiple" : "none"}
                         selectedKeys={selected}
-                        onSelectionChange={setSelected}
+                        onSelectionChange={onSelectionChange}
                         disabledKeys={leads.filter((l) => l.status === "converted").map((l) => l.uuid)}
                         onRowAction={(key) => setPanelUuid(String(key))}
                         style={{ minWidth: `${customCols.length * 150}px` }}
@@ -628,7 +677,7 @@ const LeadInbox = () => {
                         removeWrapper
                         selectionMode={isManager ? "multiple" : "none"}
                         selectedKeys={selected}
-                        onSelectionChange={setSelected}
+                        onSelectionChange={onSelectionChange}
                         disabledKeys={leads.filter((l) => l.status === "converted").map((l) => l.uuid)}
                         onRowAction={(key) => setPanelUuid(String(key))}
                         className="min-w-[860px]"
@@ -805,6 +854,7 @@ const LeadInbox = () => {
                 canAssign={isManager}
                 onConverted={() => { setConvertLead(null); refresh(); }}
             />
+            <BulkAssignModal isOpen={assignModal.isOpen} onOpenChange={assignModal.onOpenChange} target={bulkTarget} count={bulkCount} team={team} onAssign={runBulkAssign} />
             <ImportLeadsModal isOpen={importModal.isOpen} onOpenChange={importModal.onOpenChange} team={team} canAssign={isManager} onImported={refresh} />
             <CommonConfirmation
                 isOpen={deleteConfirm.isOpen}
