@@ -372,8 +372,8 @@ const LeadInbox = () => {
         return q;
     }, [query]);
     const selectableOnPage = leads.filter((l) => l.status !== "converted").length;
-    const pageFullySelected = selectableOnPage > 0 && selectedUuids.length >= selectableOnPage;
-    const canSelectAllMatching = isManager && pageFullySelected && Number(pagination.totalItems || 0) > leads.length;
+    // offered as soon as anything is ticked, whenever more leads match than are selected
+    const canSelectAllMatching = isManager && selectableOnPage > 0 && Number(pagination.totalItems || 0) > selectedUuids.length;
     const bulkCount = allMatching ? Number(pagination.totalItems || 0) : selectedUuids.length;
     const bulkTarget: BulkTarget = allMatching ? { all_matching: true, filters: filterParams } : { uuids: selectedUuids };
 
@@ -570,23 +570,24 @@ const LeadInbox = () => {
             {isManager && selectedUuids.length > 0 && (
                 <Card shadow="sm" className="bg-primary-50">
                     <CardBody className="flex flex-col gap-2 p-3">
-                        {(canSelectAllMatching || allMatching) && (
-                            <div className="text-sm text-center sm:text-left">
-                                {allMatching ? (<>
-                                    All <b>{bulkCount}</b> leads matching these filters are selected.{" "}
-                                    <button type="button" className="text-primary font-medium hover:underline" onClick={() => setAllMatching(false)}>Only this page</button>
-                                </>) : (<>
-                                    All {selectedUuids.length} leads on this page are selected.{" "}
-                                    <button type="button" className="text-primary font-medium hover:underline" onClick={() => { setSelected("all"); setAllMatching(true); }}>
-                                        Select all {pagination.totalItems} leads matching these filters
-                                    </button>
-                                </>)}
-                            </div>
-                        )}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                            <span className="text-sm font-semibold">{bulkCount} lead{bulkCount === 1 ? "" : "s"} selected</span>
+                            {allMatching ? (
+                                <>
+                                    <Chip size="sm" color="primary" variant="flat">All matching these filters</Chip>
+                                    <button type="button" className="text-sm text-primary font-medium hover:underline" onClick={() => setAllMatching(false)}>Only this page</button>
+                                </>
+                            ) : canSelectAllMatching && (
+                                <Button size="sm" color="primary" variant="bordered" className="bg-content1"
+                                    onPress={() => { setSelected("all"); setAllMatching(true); }}>
+                                    Select all {pagination.totalItems} leads
+                                </Button>
+                            )}
+                            <button type="button" className="text-sm text-default-500 hover:text-default-700 hover:underline" onClick={() => onSelectionChange(new Set())}>Clear</button>
+                        </div>
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                            <span className="text-sm font-medium">{bulkCount} selected</span>
-                            <div className="flex flex-wrap gap-2 sm:ml-auto">
-                                <Button size="sm" color="primary" variant="flat" startContent={<UserPlus size={14} />} isDisabled={bulkBusy} onPress={assignModal.onOpen}>Assign...</Button>
+                            <div className="flex flex-wrap gap-2">
+                                <Button size="sm" color="primary" startContent={<UserPlus size={14} />} isDisabled={bulkBusy} onPress={assignModal.onOpen}>Assign {bulkCount} lead{bulkCount === 1 ? "" : "s"}</Button>
                                 {allMatching ? <span className="text-xs text-default-500 self-center">Other bulk actions work on one page at a time.</span> : <>
                                 <Select aria-label="Set status" size="sm" placeholder="Set status..." className="w-40" isDisabled={bulkBusy}
                                     onChange={(e) => e.target.value && runBulk("status", e.target.value)}>
