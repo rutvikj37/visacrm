@@ -65,15 +65,34 @@ const cellText = (value: any): string => {
     return String(value);
 };
 
+/**
+ * CSV bytes as text. Meta's Leads Center "CSV" download is really UTF-16 (with a BOM) and tab-separated;
+ * Excel and others write UTF-8, sometimes with a BOM.
+ */
+const csvText = (buffer: Buffer) => {
+    if (buffer[0] === 0xff && buffer[1] === 0xfe) return buffer.subarray(2).toString("utf16le");
+    if (buffer[0] === 0xfe && buffer[1] === 0xff) {
+        const swapped = Buffer.from(buffer.subarray(2));
+        swapped.swap16();
+        return swapped.toString("utf16le");
+    }
+    return buffer.toString("utf8").replace(/^\ufeff/, "");
+};
+
+/** Tab when the header line has tabs and no commas (Meta's export), otherwise comma. */
+const csvDelimiter = (text: string) => {
+    const header = text.split(/\r?\n/, 1)[0] || "";
+    return header.includes("\t") && !header.includes(",") ? "\t" : ",";
+};
+
 const readRows = async (buffer: Buffer, fileName: string): Promise<string[][]> => {
     const workbook = new ExcelJS.Workbook();
     const lower = (fileName || "").toLowerCase();
     if (lower.endsWith(".xlsx")) {
         await workbook.xlsx.load(buffer as any);
     } else {
-        // strip a UTF-8 BOM (Excel adds it to CSV exports)
-        const text = buffer.toString("utf8").replace(/^﻿/, "");
-        await workbook.csv.read(Readable.from([text]));
+        const text = csvText(buffer);
+        await workbook.csv.read(Readable.from([text]), { parserOptions: { delimiter: csvDelimiter(text) } } as any);
     }
     const sheet = workbook.worksheets[0];
     if (!sheet) return [];
